@@ -1,96 +1,122 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   X,
   Plus,
   Trash2,
-  Coffee,
-  Copy,
-  Check,
-  FileBadge,
-  Crown,
-  BookOpen,
-  SlidersHorizontal,
   Reply,
-  Folder,
+  FolderOpen,
+  Lock,
 } from 'lucide-react';
 import {
   AutoReplyRule,
+  HighlightColorKey,
+  HighlightWordRule,
   ModalType,
   PrepItem,
-  SaverlyState,
+  SaverlySettings,
 } from '../../types';
-import { STATUS_IMAGES } from '../../data/initialState';
 
 interface InteractiveModalsProps {
   modal: ModalType;
   selectedPrep: PrepItem | null;
-  state: SaverlyState;
+  settings: SaverlySettings;
+  folderName: string | null;
   onClose: () => void;
-  onAddHighlightWord: (word: string) => void;
+  onAddHighlightWord: (word: string, color: HighlightColorKey) => void;
   onRemoveHighlightWord: (word: string) => void;
-  onCreateSticker: (caption: string, bgStyle: 'dark' | 'orange' | 'white', previewImage?: string) => void;
-  onTogglePrep: (prepId: string) => void;
-  onChangeWhatsappFolder: (folder: string) => void;
-  onToggleAutoSave: () => void;
+  onPickDirectory: () => void;
+  onDisconnectDirectory: () => void;
+  onRequestNotificationPerm: () => void;
+  onRequestPersistentStorage: () => void;
+  onRefreshPermissions: () => void;
   onToggleAutoReply: (id: string) => void;
   onAddAutoReply: (trigger: string, reply: string) => void;
   onDeleteAutoReply: (id: string) => void;
-  onTogglePremium: () => void;
   onResetState: () => void;
-  onShowToast: (msg: string) => void;
+  onFallbackFolderInput: (files: FileList) => void;
+}
+
+const HIGHLIGHT_COLOR_OPTIONS: {
+  key: HighlightColorKey;
+  label: string;
+  dotClass: string;
+  chipClass: string;
+}[] = [
+  {
+    key: 'orange',
+    label: 'Oranye',
+    dotClass: 'bg-[#FF6B00]',
+    chipClass: 'text-[#FF6B00] border-[#FF6B00]/45',
+  },
+  {
+    key: 'red',
+    label: 'Merah',
+    dotClass: 'bg-[#EF4444]',
+    chipClass: 'text-[#EF4444] border-[#EF4444]/45',
+  },
+  {
+    key: 'yellow',
+    label: 'Kuning',
+    dotClass: 'bg-[#FACC15]',
+    chipClass: 'text-[#FACC15] border-[#FACC15]/45',
+  },
+  {
+    key: 'white',
+    label: 'Putih',
+    dotClass: 'bg-white',
+    chipClass: 'text-white border-white/45',
+  },
+];
+
+function normalizeWordRule(item: string | HighlightWordRule): HighlightWordRule {
+  return typeof item === 'string' ? { word: item, color: 'orange' } : item;
 }
 
 export const InteractiveModals: React.FC<InteractiveModalsProps> = ({
   modal,
   selectedPrep,
-  state,
+  settings,
+  folderName,
   onClose,
   onAddHighlightWord,
   onRemoveHighlightWord,
-  onCreateSticker,
-  onTogglePrep,
-  onChangeWhatsappFolder,
-  onToggleAutoSave,
+  onPickDirectory,
+  onDisconnectDirectory,
+  onRequestNotificationPerm,
+  onRequestPersistentStorage,
+  onRefreshPermissions,
   onToggleAutoReply,
   onAddAutoReply,
   onDeleteAutoReply,
-  onTogglePremium,
   onResetState,
-  onShowToast,
+  onFallbackFolderInput,
 }) => {
   const [wordInput, setWordInput] = useState('');
-  const [stickerCaption, setStickerCaption] = useState('GAS KEUN!');
-  const [stickerBg, setStickerBg] = useState<'dark' | 'orange' | 'white'>('dark');
-  const [stickerPhoto, setStickerPhoto] = useState<string | undefined>(undefined);
-  const [donationAmount, setDonationAmount] = useState('Rp 25.000');
-  const [copiedSaweria, setCopiedSaweria] = useState(false);
+  const [wordColor, setWordColor] = useState<HighlightColorKey>('orange');
   const [arTrigger, setArTrigger] = useState('');
   const [arReply, setArReply] = useState('');
+  const prepFallbackInputRef = useRef<HTMLInputElement | null>(null);
 
-  if (!modal) return null;
+  if (!modal || modal === 'pengaturan' || modal === 'buat-sticker') return null;
 
   const renderTitle = () => {
     switch (modal) {
       case 'sorot-kata':
         return 'Sorot Kata';
-      case 'buat-sticker':
-        return 'Buat Sticker';
-      case 'donate':
-        return 'Dukung Developer';
-      case 'panduan':
-        return 'Panduan SAVERLY';
-      case 'pengaturan':
-        return 'Pengaturan';
       case 'otomatis-balas':
         return 'Otomatis Balas';
       case 'persiapan':
         return selectedPrep?.title ?? 'Persiapan';
       case 'premium':
-        return 'SAVERLY Premium';
+        return 'Fitur Premium';
+      case 'confirm-clear':
+        return 'Bersihkan Data';
       default:
         return '';
     }
   };
+
+  const normalizedHighlightRules = settings.highlightedWords.map(normalizeWordRule);
 
   return (
     <div
@@ -101,7 +127,6 @@ export const InteractiveModals: React.FC<InteractiveModalsProps> = ({
         className="w-full sm:max-w-md bg-[#141414] border border-[#222222] rounded-t-3xl sm:rounded-2xl max-h-[86vh] flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Header */}
         <div className="px-4 py-3.5 border-b border-[#222222] flex items-center justify-between">
           <h2 className="text-base font-semibold text-white">{renderTitle()}</h2>
           <button
@@ -114,370 +139,170 @@ export const InteractiveModals: React.FC<InteractiveModalsProps> = ({
           </button>
         </div>
 
-        {/* Body */}
         <div className="p-4 overflow-y-auto space-y-4">
+          {modal === 'confirm-clear' && (
+            <div className="space-y-4">
+              <div className="bg-[#0A0A0A] border border-[#FF6B00]/45 rounded-xl p-4">
+                <p className="text-sm font-semibold text-white">
+                  Hapus semua cache &amp; data lokal?
+                </p>
+                <p className="text-xs text-[#888888] mt-1.5 leading-relaxed">
+                  Tindakan ini akan menghapus seluruh data di `localStorage` (`saverly_messages`, `saverly_deleted`, `saverly_logs`, `saverly_settings`) serta seluruh handle folder &amp; stiker di IndexedDB.
+                </p>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="h-11 rounded-xl bg-[#0A0A0A] border border-[#222222] text-xs font-semibold text-white"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onResetState();
+                    onClose();
+                  }}
+                  className="h-11 rounded-xl bg-[#FF6B00] text-black text-xs font-semibold uppercase tracking-wider"
+                >
+                  Ya, Bersihkan
+                </button>
+              </div>
+            </div>
+          )}
+
           {modal === 'sorot-kata' && (
             <>
               <p className="text-xs text-[#888888] leading-relaxed">
-                Tambahkan kata penting atau kata kasar. Setiap pesan di halaman Pesan yang mengandung kata ini akan otomatis disorot warna orange.
+                Tambahkan kata penting beserta warnanya. Pesan di `saverly_messages` yang mengandung kata ini akan otomatis disorot.
               </p>
 
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
                   if (!wordInput.trim()) return;
-                  onAddHighlightWord(wordInput.trim());
+                  onAddHighlightWord(wordInput.trim(), wordColor);
                   setWordInput('');
                 }}
-                className="flex items-center gap-2"
+                className="space-y-2.5"
               >
-                <input
-                  type="text"
-                  value={wordInput}
-                  onChange={(e) => setWordInput(e.target.value)}
-                  placeholder="Tambah kata sorotan..."
-                  className="flex-1 h-10 px-3 rounded-xl bg-[#0A0A0A] border border-[#222222] text-sm text-white placeholder:text-[#666666] focus:outline-none focus:border-[#FF6B00]"
-                />
-                <button
-                  type="submit"
-                  className="h-10 px-3.5 rounded-xl bg-[#FF6B00] text-black font-semibold text-xs flex items-center gap-1"
-                >
-                  <Plus size={14} />
-                  <span>Tambah</span>
-                </button>
-              </form>
-
-              <div className="flex flex-wrap gap-2">
-                {state.highlightedWords.map((word) => (
-                  <span
-                    key={word}
-                    className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0A0A0A] border border-[#2A2A2A] text-xs font-mono text-[#FF6B00]"
-                  >
-                    <span>{word}</span>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveHighlightWord(word)}
-                      className="text-[#888888] hover:text-white"
-                      aria-label={`Hapus kata ${word}`}
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
-                ))}
-              </div>
-            </>
-          )}
-
-          {modal === 'buat-sticker' && (
-            <>
-              <div className="flex justify-center">
-                <div
-                  className={`w-40 h-40 rounded-2xl border flex flex-col items-center justify-center p-3 text-center overflow-hidden relative ${
-                    stickerBg === 'orange'
-                      ? 'bg-[#FF6B00] border-[#FF6B00] text-black'
-                      : stickerBg === 'white'
-                      ? 'bg-white border-white text-black'
-                      : 'bg-[#0A0A0A] border-[#2A2A2A] text-white'
-                  }`}
-                >
-                  {stickerPhoto ? (
-                    <>
-                      <img
-                        src={stickerPhoto}
-                        alt="Pratinjau stiker"
-                        referrerPolicy="no-referrer"
-                        className="absolute inset-0 w-full h-full object-cover opacity-80"
-                      />
-                      <div className="absolute inset-0 bg-black/45" />
-                      <span className="relative z-10 text-base font-extrabold tracking-tight text-white drop-shadow uppercase">
-                        {stickerCaption || 'SAVERLY'}
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <FileBadge size={28} className="mb-2 opacity-80" />
-                      <span className="text-base font-extrabold tracking-tight uppercase leading-tight">
-                        {stickerCaption || 'SAVERLY'}
-                      </span>
-                    </>
-                  )}
-                </div>
-              </div>
-
-              <div className="space-y-3">
-                <div>
-                  <label className="block text-[11px] font-mono text-[#888888] uppercase mb-1.5">
-                    Teks Stiker
-                  </label>
+                <div className="flex items-center gap-2">
                   <input
                     type="text"
-                    value={stickerCaption}
-                    onChange={(e) => setStickerCaption(e.target.value)}
-                    maxLength={24}
-                    placeholder="Tulis teks stiker..."
-                    className="w-full h-10 px-3 rounded-xl bg-[#0A0A0A] border border-[#222222] text-sm text-white focus:outline-none focus:border-[#FF6B00]"
+                    value={wordInput}
+                    onChange={(e) => setWordInput(e.target.value)}
+                    placeholder="Tambah kata sorotan..."
+                    className="flex-1 h-10 px-3 rounded-xl bg-[#0A0A0A] border border-[#222222] text-sm text-white placeholder:text-[#666666] focus:outline-none focus:border-[#FF6B00]"
                   />
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-mono text-[#888888] uppercase mb-1.5">
-                    Gaya Latar
-                  </label>
-                  <div className="grid grid-cols-3 gap-2">
-                    {(['dark', 'orange', 'white'] as const).map((bg) => (
-                      <button
-                        key={bg}
-                        type="button"
-                        onClick={() => {
-                          setStickerBg(bg);
-                          setStickerPhoto(undefined);
-                        }}
-                        className={`h-9 rounded-xl text-xs font-semibold border transition-colors ${
-                          stickerBg === bg && !stickerPhoto
-                            ? 'border-[#FF6B00] text-[#FF6B00] bg-[#1C1C1C]'
-                            : 'border-[#222222] text-[#888888] bg-[#0A0A0A]'
-                        }`}
-                      >
-                        {bg === 'dark' ? 'Hitam' : bg === 'orange' ? 'Orange' : 'Putih'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[11px] font-mono text-[#888888] uppercase mb-1.5">
-                    Atau Pakai Foto Status
-                  </label>
-                  <div className="grid grid-cols-4 gap-2">
-                    {[
-                      STATUS_IMAGES.futsal,
-                      STATUS_IMAGES.coffee,
-                      STATUS_IMAGES.motorcycle,
-                      STATUS_IMAGES.sunset,
-                    ].map((img, i) => (
-                      <button
-                        key={i}
-                        type="button"
-                        onClick={() => setStickerPhoto(img)}
-                        className={`aspect-square rounded-lg overflow-hidden border ${
-                          stickerPhoto === img
-                            ? 'border-[#FF6B00]'
-                            : 'border-[#222222]'
-                        }`}
-                      >
-                        <img
-                          src={img}
-                          alt={`Pilihan foto ${i + 1}`}
-                          referrerPolicy="no-referrer"
-                          className="w-full h-full object-cover"
-                        />
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    onCreateSticker(
-                      stickerCaption.trim() || 'SAVERLY',
-                      stickerBg,
-                      stickerPhoto
-                    );
-                    onClose();
-                  }}
-                  className="w-full h-11 rounded-xl bg-[#FF6B00] text-black font-semibold text-xs uppercase tracking-wider"
-                >
-                  Simpan ke Paket Stiker
-                </button>
-              </div>
-            </>
-          )}
-
-          {modal === 'donate' && (
-            <>
-              <div className="bg-[#0A0A0A] border border-[#222222] rounded-2xl p-4 flex items-center gap-3">
-                <span className="w-11 h-11 rounded-full bg-[#141414] border border-[#FF6B00]/50 flex items-center justify-center text-[#FF6B00] shrink-0">
-                  <Coffee size={20} />
-                </span>
-                <div>
-                  <div className="text-sm font-semibold text-white">
-                    Suka SAVERLY? Traktir DAPP lewat Saweria.
-                  </div>
-                  <div className="text-xs text-[#888888] mt-0.5">
-                    Dukungan kamu membantu pemeliharaan & fitur baru.
-                  </div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2">
-                {['Rp 10.000', 'Rp 25.000', 'Rp 50.000'].map((amt) => (
                   <button
-                    key={amt}
-                    type="button"
-                    onClick={() => setDonationAmount(amt)}
-                    className={`h-10 rounded-xl text-xs font-mono font-semibold border transition-colors ${
-                      donationAmount === amt
-                        ? 'bg-[#FF6B00] border-[#FF6B00] text-black'
-                        : 'bg-[#0A0A0A] border-[#222222] text-white'
-                    }`}
+                    type="submit"
+                    className="h-10 px-3.5 rounded-xl bg-[#FF6B00] text-black font-semibold text-xs flex items-center gap-1"
                   >
-                    {amt}
+                    <Plus size={14} />
+                    <span>Tambah</span>
                   </button>
-                ))}
-              </div>
+                </div>
 
-              <div className="bg-[#0A0A0A] border border-[#222222] rounded-xl p-3 flex items-center justify-between gap-2">
-                <span className="text-xs font-mono text-[#D4D4D4] truncate">
-                  saweria.co/dapp-saverly
-                </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText('https://saweria.co/dapp-saverly').catch(() => {});
-                    setCopiedSaweria(true);
-                    onShowToast(`Tautan Saweria (${donationAmount}) disalin!`);
-                    setTimeout(() => setCopiedSaweria(false), 1800);
-                  }}
-                  className="px-3 py-1.5 rounded-lg bg-[#1C1C1C] text-xs font-mono text-white flex items-center gap-1.5 shrink-0"
-                >
-                  {copiedSaweria ? <Check size={12} className="text-[#FF6B00]" /> : <Copy size={12} />}
-                  <span>{copiedSaweria ? 'Disalin' : 'Salin'}</span>
-                </button>
-              </div>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {HIGHLIGHT_COLOR_OPTIONS.map((opt) => (
+                    <button
+                      key={opt.key}
+                      type="button"
+                      onClick={() => setWordColor(opt.key)}
+                      className={`h-8 rounded-lg border text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors ${
+                        wordColor === opt.key
+                          ? 'bg-[#1C1C1C] border-white text-white'
+                          : 'bg-[#0A0A0A] border-[#222222] text-[#888888] hover:text-white'
+                      }`}
+                    >
+                      <span className={`w-2 h-2 rounded-full ${opt.dotClass}`} />
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </form>
+
+              {normalizedHighlightRules.length === 0 ? (
+                <div className="py-6 text-center text-xs text-[#888888] border border-dashed border-[#222222] rounded-xl">
+                  Belum ada data kata sorotan.
+                </div>
+              ) : (
+                <div className="flex flex-wrap gap-2">
+                  {normalizedHighlightRules.map((rule) => {
+                    const colorOpt =
+                      HIGHLIGHT_COLOR_OPTIONS.find((c) => c.key === rule.color) ??
+                      HIGHLIGHT_COLOR_OPTIONS[0];
+                    return (
+                      <span
+                        key={rule.word}
+                        className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-[#0A0A0A] border text-xs font-mono ${colorOpt.chipClass}`}
+                      >
+                        <span className={`w-2 h-2 rounded-full ${colorOpt.dotClass}`} />
+                        <span>{rule.word}</span>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveHighlightWord(rule.word)}
+                          className="text-[#888888] hover:text-white"
+                          aria-label={`Hapus kata ${rule.word}`}
+                        >
+                          <X size={12} />
+                        </button>
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
             </>
-          )}
-
-          {modal === 'panduan' && (
-            <div className="space-y-3">
-              {[
-                {
-                  step: '01',
-                  title: 'Aktifkan Persiapan',
-                  desc: 'Pastikan Folder WhatsApp dan Akses Notifikasi berstatus aktif di halaman Beranda.',
-                },
-                {
-                  step: '02',
-                  title: 'Pantau Pesan Terhapus',
-                  desc: 'Pesan yang ditarik pengirim otomatis masuk ke tab Pesan dengan filter Dihapus dan terhitung di angka TERHAPUS.',
-                },
-                {
-                  step: '03',
-                  title: 'Simpan Status 24 Jam',
-                  desc: 'Buka tab Status untuk mengunduh foto atau video sebelum waktu tayangnya habis.',
-                },
-                {
-                  step: '04',
-                  title: 'Buat Sticker & Sorot Kata',
-                  desc: 'Kelola kata penting di Sorot Kata dan buat stiker kustom di halaman Media.',
-                },
-              ].map((item) => (
-                <div
-                  key={item.step}
-                  className="bg-[#0A0A0A] border border-[#222222] rounded-xl p-3.5 flex gap-3"
-                >
-                  <span className="text-xs font-mono font-bold text-[#FF6B00] pt-0.5">
-                    {item.step}
-                  </span>
-                  <div>
-                    <div className="text-sm font-semibold text-white">{item.title}</div>
-                    <p className="text-xs text-[#888888] mt-0.5 leading-relaxed">
-                      {item.desc}
-                    </p>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {modal === 'pengaturan' && (
-            <div className="space-y-3">
-              <div className="bg-[#0A0A0A] border border-[#222222] rounded-xl p-3.5 flex items-center justify-between gap-3">
-                <div className="flex items-center gap-3">
-                  <SlidersHorizontal size={17} className="text-white" />
-                  <div>
-                    <div className="text-sm font-semibold text-white">Otomatis SV</div>
-                    <div className="text-xs text-[#888888]">
-                      Simpan status baru secara otomatis
-                    </div>
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={onToggleAutoSave}
-                  className={`px-3 py-1.5 rounded-lg text-xs font-mono font-semibold ${
-                    state.autoSaveEnabled
-                      ? 'bg-[#FF6B00] text-black'
-                      : 'bg-[#1C1C1C] text-[#888888]'
-                  }`}
-                >
-                  {state.autoSaveEnabled ? 'AKTIF' : 'MATI'}
-                </button>
-              </div>
-
-              <div className="bg-[#0A0A0A] border border-[#222222] rounded-xl p-3.5">
-                <div className="text-xs font-mono text-[#888888] uppercase">
-                  Folder Sumber Aktif
-                </div>
-                <div className="text-xs font-mono text-white mt-1 break-all">
-                  {state.whatsappFolder}
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onResetState();
-                  onClose();
-                }}
-                className="w-full h-10 rounded-xl bg-[#0A0A0A] border border-[#FF6B00]/50 text-[#FF6B00] text-xs font-mono uppercase tracking-wider"
-              >
-                Reset Semua Data Lokal
-              </button>
-            </div>
           )}
 
           {modal === 'otomatis-balas' && (
             <div className="space-y-3">
               <p className="text-xs text-[#888888]">
-                Atur balasan otomatis berdasarkan kata kunci pesan masuk.
+                Atur aturan balas otomatis. Saat pesan baru masuk/dicatat mengandung kata pemicu, balasan otomatis akan dicatat ke percakapan.
               </p>
 
-              <div className="space-y-2">
-                {state.autoReplies.map((rule: AutoReplyRule) => (
-                  <div
-                    key={rule.id}
-                    className="bg-[#0A0A0A] border border-[#222222] rounded-xl p-3 flex items-start justify-between gap-2"
-                  >
-                    <div className="min-w-0">
-                      <div className="text-xs font-mono text-[#FF6B00]">
-                        Kata kunci: "{rule.trigger}"
+              {settings.autoReplies.length === 0 ? (
+                <div className="py-5 text-center text-xs text-[#888888] border border-dashed border-[#222222] rounded-xl">
+                  Belum ada data aturan balas otomatis.
+                </div>
+              ) : (
+                <div className="space-y-2">
+                  {settings.autoReplies.map((rule: AutoReplyRule) => (
+                    <div
+                      key={rule.id}
+                      className="bg-[#0A0A0A] border border-[#222222] rounded-xl p-3 flex items-start justify-between gap-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="text-xs font-mono text-[#FF6B00]">
+                          Kata kunci: &quot;{rule.trigger}&quot;
+                        </div>
+                        <div className="text-xs text-white mt-0.5">{rule.reply}</div>
                       </div>
-                      <div className="text-xs text-white mt-0.5">{rule.reply}</div>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => onToggleAutoReply(rule.id)}
+                          className={`px-2.5 py-1 rounded text-[10px] font-mono ${
+                            rule.enabled
+                              ? 'bg-[#FF6B00] text-black font-bold'
+                              : 'bg-[#1C1C1C] text-[#888888]'
+                          }`}
+                        >
+                          {rule.enabled ? 'ON' : 'OFF'}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeleteAutoReply(rule.id)}
+                          className="p-1 text-[#888888] hover:text-white"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => onToggleAutoReply(rule.id)}
-                        className={`px-2.5 py-1 rounded text-[10px] font-mono ${
-                          rule.enabled
-                            ? 'bg-[#FF6B00] text-black font-bold'
-                            : 'bg-[#1C1C1C] text-[#888888]'
-                        }`}
-                      >
-                        {rule.enabled ? 'ON' : 'OFF'}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onDeleteAutoReply(rule.id)}
-                        className="p-1 text-[#888888] hover:text-white"
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </div>
-                  </div>
-                ))}
-              </div>
+                  ))}
+                </div>
+              )}
 
               <form
                 onSubmit={(e) => {
@@ -493,7 +318,7 @@ export const InteractiveModals: React.FC<InteractiveModalsProps> = ({
                   type="text"
                   value={arTrigger}
                   onChange={(e) => setArTrigger(e.target.value)}
-                  placeholder="Kata pemicu (misal: halo)"
+                  placeholder="Kata pemicu"
                   className="w-full h-9 px-3 rounded-xl bg-[#0A0A0A] border border-[#222222] text-xs text-white placeholder:text-[#666666] focus:outline-none focus:border-[#FF6B00]"
                 />
                 <input
@@ -517,7 +342,7 @@ export const InteractiveModals: React.FC<InteractiveModalsProps> = ({
           {modal === 'persiapan' && selectedPrep && (
             <div className="space-y-4">
               <div className="bg-[#0A0A0A] border border-[#222222] rounded-xl p-3.5">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <span className="text-sm font-semibold text-white">
                     {selectedPrep.title}
                   </span>
@@ -526,78 +351,125 @@ export const InteractiveModals: React.FC<InteractiveModalsProps> = ({
                       selectedPrep.active ? 'text-[#FF6B00]' : 'text-[#888888]'
                     }`}
                   >
-                    {selectedPrep.active
-                      ? selectedPrep.statusActiveText
-                      : selectedPrep.statusInactiveText}
+                    {selectedPrep.statusText}
                   </span>
                 </div>
-                <p className="text-xs text-[#888888] mt-1.5">{selectedPrep.detail}</p>
+                <p className="text-xs text-[#888888] mt-1.5 leading-relaxed">
+                  {selectedPrep.detail}
+                </p>
               </div>
 
               {selectedPrep.id === 'prep-folder' && (
                 <div className="space-y-2">
-                  <div className="text-[11px] font-mono text-[#888888] uppercase">
-                    Pilih Direktori WhatsApp
-                  </div>
-                  {[
-                    'Android/media/com.whatsapp/WhatsApp',
-                    'Android/media/com.whatsapp.w4b/WhatsApp Business',
-                    'Internal Storage/WhatsApp/Media',
-                  ].map((path) => (
+                  <input
+                    ref={prepFallbackInputRef}
+                    type="file"
+                    webkitdirectory=""
+                    multiple
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files.length > 0) {
+                        onFallbackFolderInput(e.target.files);
+                        onClose();
+                      }
+                      e.target.value = '';
+                    }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onPickDirectory();
+                    }}
+                    className="w-full h-11 rounded-xl bg-[#FF6B00] text-black font-semibold text-xs uppercase tracking-wider flex items-center justify-center gap-2"
+                  >
+                    <FolderOpen size={15} />
+                    <span>Pilih Folder via showDirectoryPicker()</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => prepFallbackInputRef.current?.click()}
+                    className="w-full h-10 rounded-xl bg-[#0A0A0A] border border-[#2A2A2A] hover:border-white/40 text-xs font-semibold text-white"
+                  >
+                    Pilih Folder (Alternatif)
+                  </button>
+                  {folderName && (
                     <button
-                      key={path}
                       type="button"
-                      onClick={() => onChangeWhatsappFolder(path)}
-                      className={`w-full p-2.5 rounded-xl border text-left text-xs font-mono flex items-center gap-2 ${
-                        state.whatsappFolder === path
-                          ? 'bg-[#1C1C1C] border-[#FF6B00] text-white'
-                          : 'bg-[#0A0A0A] border-[#222222] text-[#888888]'
-                      }`}
+                      onClick={() => {
+                        onDisconnectDirectory();
+                        onClose();
+                      }}
+                      className="w-full h-10 rounded-xl bg-[#0A0A0A] border border-[#2A2A2A] text-xs text-[#888888] hover:text-white"
                     >
-                      <Folder size={13} className="shrink-0" />
-                      <span className="truncate">{path}</span>
+                      Putuskan Folder ({folderName})
                     </button>
-                  ))}
+                  )}
                 </div>
               )}
 
-              <button
-                type="button"
-                onClick={() => onTogglePrep(selectedPrep.id)}
-                className={`w-full h-11 rounded-xl font-semibold text-xs uppercase tracking-wider ${
-                  selectedPrep.active
-                    ? 'bg-[#0A0A0A] border border-[#2A2A2A] text-white'
-                    : 'bg-[#FF6B00] text-black'
-                }`}
-              >
-                {selectedPrep.active ? 'Nonaktifkan Sementara' : 'Aktifkan Sekarang'}
-              </button>
+              {(selectedPrep.id === 'prep-notif-access' ||
+                selectedPrep.id === 'prep-notif-perm') && (
+                <button
+                  type="button"
+                  onClick={onRequestNotificationPerm}
+                  className="w-full h-11 rounded-xl bg-[#FF6B00] text-black font-semibold text-xs uppercase tracking-wider"
+                >
+                  Minta Izin Notification.requestPermission()
+                </button>
+              )}
+
+              {selectedPrep.id === 'prep-contacts' && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    try {
+                      await navigator.clipboard?.readText();
+                    } catch {
+                      // Browser handles permission prompt or rejection
+                    }
+                    onRefreshPermissions();
+                  }}
+                  className="w-full h-11 rounded-xl bg-[#FF6B00] text-black font-semibold text-xs uppercase tracking-wider"
+                >
+                  Cek Ulang Izin navigator.permissions
+                </button>
+              )}
+
+              {selectedPrep.id === 'prep-battery' && (
+                <button
+                  type="button"
+                  onClick={onRequestPersistentStorage}
+                  className="w-full h-11 rounded-xl bg-[#FF6B00] text-black font-semibold text-xs uppercase tracking-wider"
+                >
+                  Aktifkan Penyimpanan Persisten
+                </button>
+              )}
             </div>
           )}
 
           {modal === 'premium' && (
             <div className="space-y-4">
-              <div className="bg-[#0A0A0A] border border-[#FF6B00]/50 rounded-2xl p-4 flex items-center gap-3">
-                <Crown size={24} className="text-[#FF6B00] shrink-0" />
+              <div className="bg-[#0A0A0A] border border-[#262626] rounded-2xl p-4 flex items-center gap-3">
+                <Lock size={22} className="text-white shrink-0" />
                 <div>
                   <div className="text-sm font-bold text-white">
-                    {state.isPremium ? 'Status Premium Aktif' : 'Buka Akses Penuh SAVERLY'}
+                    {settings.isPremium ? 'Status Premium Aktif' : 'Fitur Premium'}
                   </div>
-                  <div className="text-xs text-[#888888] mt-0.5">
-                    Nikmati backup tanpa batas, tema eksklusif, dan paket stiker tak terbatas.
+                  <div className="text-xs text-[#888888] mt-0.5 leading-relaxed">
+                    {settings.isPremium
+                      ? 'Seluruh fitur premium aktif di perangkat ini.'
+                      : 'Fitur Premium - Hubungi Support untuk aktivasi'}
                   </div>
                 </div>
               </div>
 
               <button
                 type="button"
-                onClick={() => {
-                  onTogglePremium();
-                  onClose();
-                }}
-                className="w-full h-11 rounded-xl bg-[#FF6B00] text-black font-semibold text-xs uppercase tracking-wider"
+                onClick={onClose}
+                className="w-full h-11 rounded-xl bg-white text-black font-bold text-xs uppercase tracking-wider"
               >
-                {state.isPremium ? 'Kembali ke Mode Standar' : 'Aktifkan Mode Premium'}
+                Mengerti
               </button>
             </div>
           )}

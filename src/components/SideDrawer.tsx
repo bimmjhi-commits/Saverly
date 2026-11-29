@@ -9,21 +9,25 @@ import {
   Highlighter,
   FileBadge,
   TrendingUp,
-  Coffee,
-  MessageCircle,
-  Music2,
+  Image,
+  Lock,
   X,
 } from 'lucide-react';
 import { SaverlyLogoIcon } from './SaverlyLogo';
 import { ModalType, TabKey } from '../types';
+import { LangCode, tr } from '../utils/i18n';
 
 interface SideDrawerProps {
   open: boolean;
   onClose: () => void;
   isPremium: boolean;
-  batteryPercent: number;
-  onNavigateTab: (tab: TabKey, focusSearch?: boolean) => void;
+  batteryPercent: number | null;
+  lang?: LangCode;
+  onNavigateTab: (tab: TabKey) => void;
+  onOpenSearchPesan: () => void;
   onOpenModal: (modal: ModalType) => void;
+  onOpenPanduan: () => void;
+  onOpenAppLock: () => void;
   autoSaveEnabled: boolean;
   onToggleAutoSave: () => void;
   onShowToast: (msg: string) => void;
@@ -34,55 +38,55 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
   onClose,
   isPremium,
   batteryPercent,
+  lang = 'id',
   onNavigateTab,
+  onOpenSearchPesan,
   onOpenModal,
+  onOpenPanduan,
+  onOpenAppLock,
   autoSaveEnabled,
   onToggleAutoSave,
   onShowToast,
 }) => {
-  const [clock, setClock] = useState(() => {
-    const now = new Date();
-    return now.toLocaleTimeString('id-ID', {
-      hour12: false,
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    }).replace(/\./g, ':');
-  });
+  const [nowDate, setNowDate] = useState(() => new Date());
 
   useEffect(() => {
     if (!open) return;
+    setNowDate(new Date());
     const timer = setInterval(() => {
-      const now = new Date();
-      setClock(
-        now
-          .toLocaleTimeString('id-ID', {
-            hour12: false,
-            hour: '2-digit',
-            minute: '2-digit',
-            second: '2-digit',
-          })
-          .replace(/\./g, ':')
-      );
+      setNowDate(new Date());
     }, 1000);
     return () => clearInterval(timer);
   }, [open]);
 
   if (!open) return null;
 
+  const clock = nowDate
+    .toLocaleTimeString(lang === 'en' ? 'en-US' : 'id-ID', {
+      hour12: false,
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    })
+    .replace(/\./g, ':');
+
+  const dateText = new Intl.DateTimeFormat(lang === 'en' ? 'en-US' : 'id-ID', {
+    weekday: 'short',
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric',
+  }).format(nowDate);
+
   return (
     <div className="fixed inset-0 z-50 flex">
-      {/* Backdrop */}
       <div
         className="fixed inset-0 bg-black/75 backdrop-blur-[2px]"
         onClick={onClose}
         aria-hidden="true"
       />
 
-      {/* Drawer Panel */}
       <aside className="relative z-10 w-[84%] max-w-[320px] h-full bg-[#0A0A0A] border-r border-[#222222] flex flex-col justify-between overflow-y-auto p-3.5">
         <div>
-          {/* Top Brand & Live Clock Card */}
           <div className="bg-[#141414] border border-[#FF6B00]/55 rounded-2xl p-3.5">
             <div className="flex items-center justify-between gap-2">
               <button
@@ -99,7 +103,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                 <div className="min-w-0">
                   <div className="text-[15px] font-bold text-white truncate">SAVERLY</div>
                   <div className="text-xs text-[#888888] truncate">
-                    {isPremium ? 'Premium aktif' : 'Belum premium'}
+                    {isPremium ? tr(lang, 'drawer_premium') : tr(lang, 'drawer_standard')}
                   </div>
                 </div>
               </button>
@@ -132,27 +136,26 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                   {clock}
                 </div>
                 <div className="text-[11px] font-mono text-[#888888] mt-1.5">
-                  Sab, 28 Nov 2026
+                  {dateText}
                 </div>
               </div>
               <span className="text-xs font-mono font-semibold text-[#888888] tabular-nums">
-                {batteryPercent}%
+                {batteryPercent !== null ? `${batteryPercent}%` : '—'}
               </span>
             </div>
           </div>
 
-          {/* Primary Menu: Panduan & Pengaturan */}
           <div className="mt-3 space-y-2">
             <button
               type="button"
               onClick={() => {
                 onClose();
-                onOpenModal('panduan');
+                onOpenPanduan();
               }}
               className="w-full bg-[#141414] border border-[#222222] hover:border-[#333333] rounded-2xl px-3.5 py-3 flex items-center gap-3 text-left transition-colors"
             >
               <BookOpen size={17} className="text-white shrink-0" />
-              <span className="text-sm font-medium text-white">Panduan</span>
+              <span className="text-sm font-medium text-white">{tr(lang, 'drawer_guide')}</span>
             </button>
 
             <button
@@ -164,24 +167,35 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               className="w-full bg-[#141414] border border-[#222222] hover:border-[#333333] rounded-2xl px-3.5 py-3 flex items-center gap-3 text-left transition-colors"
             >
               <SlidersHorizontal size={17} className="text-white shrink-0" />
-              <span className="text-sm font-medium text-white">Pengaturan</span>
+              <span className="text-sm font-medium text-white">{tr(lang, 'drawer_settings')}</span>
             </button>
           </div>
 
-          {/* AKSES CEPAT */}
           <div className="mt-5">
             <div className="px-1 mb-2 text-[10px] font-mono tracking-[0.22em] text-[#888888] uppercase">
-              AKSES CEPAT
+              {tr(lang, 'drawer_quick')}
             </div>
             <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
+                  onNavigateTab('media');
+                }}
+                className="w-full bg-[#141414] border border-[#222222] hover:border-[#333333] rounded-2xl px-3.5 py-3 flex items-center gap-3 text-left transition-colors"
+              >
+                <Image size={17} className="text-white shrink-0" />
+                <span className="text-sm font-medium text-white">Media</span>
+              </button>
+
               <button
                 type="button"
                 onClick={() => {
                   onToggleAutoSave();
                   onShowToast(
                     !autoSaveEnabled
-                      ? 'Otomatis SV diaktifkan untuk status & pesan baru.'
-                      : 'Otomatis SV dijeda sementara.'
+                      ? 'Otomatis SV diaktifkan.'
+                      : 'Otomatis SV dimatikan.'
                   );
                 }}
                 className="w-full bg-[#141414] border border-[#222222] hover:border-[#333333] rounded-2xl px-3.5 py-3 flex items-center justify-between text-left transition-colors"
@@ -217,7 +231,7 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                 type="button"
                 onClick={() => {
                   onClose();
-                  onNavigateTab('pesan', true);
+                  onOpenSearchPesan();
                 }}
                 className="w-full bg-[#141414] border border-[#222222] hover:border-[#333333] rounded-2xl px-3.5 py-3 flex items-center gap-3 text-left transition-colors"
               >
@@ -253,6 +267,18 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
                 type="button"
                 onClick={() => {
                   onClose();
+                  onOpenAppLock();
+                }}
+                className="w-full bg-[#141414] border border-[#222222] hover:border-[#333333] rounded-2xl px-3.5 py-3 flex items-center gap-3 text-left transition-colors"
+              >
+                <Lock size={17} className="text-white shrink-0" />
+                <span className="text-sm font-medium text-white">Kunci Aplikasi</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  onClose();
                   onNavigateTab('beranda');
                   setTimeout(() => {
                     document
@@ -267,45 +293,6 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
               </button>
             </div>
           </div>
-        </div>
-
-        {/* Bottom Actions */}
-        <div className="mt-6 pt-3 space-y-2">
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onOpenModal('donate');
-            }}
-            className="w-full h-11 rounded-xl bg-white text-black font-semibold text-xs tracking-[0.1em] uppercase flex items-center justify-center gap-2 hover:bg-neutral-200 transition-colors"
-          >
-            <Coffee size={15} />
-            <span>DONATE</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onShowToast('Membuka saluran resmi SAVERLY by DAPP...');
-            }}
-            className="w-full h-11 rounded-xl bg-[#141414] border border-[#222222] hover:border-[#333333] text-white font-semibold text-xs tracking-[0.08em] uppercase flex items-center justify-center gap-2 transition-colors"
-          >
-            <MessageCircle size={15} />
-            <span>IKUTI SALURAN</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              onClose();
-              onShowToast('Membuka akun TikTok resmi DAPP...');
-            }}
-            className="w-full h-11 rounded-xl bg-[#141414] border border-[#222222] hover:border-[#333333] text-white font-semibold text-xs tracking-[0.08em] uppercase flex items-center justify-center gap-2 transition-colors"
-          >
-            <Music2 size={15} />
-            <span>IKUTI TIKTOK</span>
-          </button>
         </div>
       </aside>
     </div>

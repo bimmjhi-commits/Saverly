@@ -1,0 +1,161 @@
+name: Build SAVERLY
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-web:
+    name: Build Web (Vite + PWA)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cache npm packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json', '**/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+
+      - name: Build project
+        run: npm run build
+
+      - name: Upload hasil build sebagai artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: saverly-build
+          path: dist/
+          retention-days: 30
+
+  build-apk:
+    name: Build Android APK (Capacitor)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Cache npm packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.npm
+          key: ${{ runner.os }}-npm-${{ hashFiles('**/package-lock.json', '**/package.json') }}
+          restore-keys: |
+            ${{ runner.os }}-npm-
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+
+      - name: Build web bundle
+        run: npm run build
+
+      - name: Prepare Capacitor Android project
+        run: |
+          if [ ! -d "android" ]; then
+            npm install --no-save --legacy-peer-deps @capacitor/core@^6.2.0 @capacitor/cli@^6.2.0 @capacitor/android@^6.2.0
+            npx cap add android
+          fi
+
+      - name: Inject Android permissions & SAVERLY launcher icons
+        run: |
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            if (fs.existsSync(manifestPath)) {
+              let xml = fs.readFileSync(manifestPath, "utf8");
+              const perms = [
+                "<uses-permission android:name=\"android.permission.USE_BIOMETRIC\" />",
+                "<uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />",
+                "<uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\" />",
+                "<uses-permission android:name=\"android.permission.READ_MEDIA_VIDEO\" />",
+                "<uses-permission android:name=\"android.permission.READ_MEDIA_AUDIO\" />",
+                "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />"
+              ];
+              const missing = perms.filter((tag) => {
+                const nameMatch = tag.match(/android:name="([^"]+)"/);
+                return nameMatch && !xml.includes(nameMatch[1]);
+              });
+              if (missing.length > 0) {
+                xml = xml.replace("<application", missing.join("\n    ") + "\n\n    <application");
+                fs.writeFileSync(manifestPath, xml, "utf8");
+              }
+            }
+
+            const src512 = fs.existsSync("public/pwa-512x512.png") ? "public/pwa-512x512.png" : null;
+            const src192 = fs.existsSync("public/pwa-192x192.png") ? "public/pwa-192x192.png" : src512;
+            const srcMask = fs.existsSync("public/pwa-maskable-512x512.png") ? "public/pwa-maskable-512x512.png" : src512;
+            const resDir = "android/app/src/main/res";
+            if (src192 && fs.existsSync(resDir)) {
+              for (const entry of fs.readdirSync(resDir)) {
+                if (entry.startsWith("mipmap-")) {
+                  const dir = path.join(resDir, entry);
+                  const chosen = (entry.includes("xxhdpi") || entry.includes("xxxhdpi")) && src512 ? src512 : src192;
+                  for (const target of ["ic_launcher.png", "ic_launcher_round.png"]) {
+                    const outPath = path.join(dir, target);
+                    if (fs.existsSync(outPath)) fs.copyFileSync(chosen, outPath);
+                  }
+                  const fgPath = path.join(dir, "ic_launcher_foreground.png");
+                  if (srcMask && fs.existsSync(fgPath)) fs.copyFileSync(srcMask, fgPath);
+                }
+              }
+            }
+          '
+          npx cap sync android
+
+      - name: Build APK debug
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Prepare APK file
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk saverly-debug.apk
+
+      - name: Upload APK sebagai artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: saverly-debug.apk
+          path: saverly-debug.apk
+          retention-days: 30

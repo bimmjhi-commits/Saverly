@@ -1,28 +1,38 @@
 import React from 'react';
-import { Home, Disc, MessageSquare, Image, Code2 } from 'lucide-react';
+import { Home, Disc, MessageSquare, Image } from 'lucide-react';
 import { TabKey } from '../types';
+import { LangCode, tr } from '../utils/i18n';
 
 interface BottomNavProps {
   activeTab: TabKey;
   onSelectTab: (tab: TabKey) => void;
   deletedCount?: number;
+  lang?: LangCode;
 }
 
-const NAV_ITEMS: { key: TabKey; label: string; icon: React.ComponentType<{ size?: number; strokeWidth?: number }> }[] = [
-  { key: 'beranda', label: 'Beranda', icon: Home },
-  { key: 'status', label: 'Status', icon: Disc },
-  { key: 'pesan', label: 'Pesan', icon: MessageSquare },
-  { key: 'media', label: 'Media', icon: Image },
-  { key: 'developer', label: 'Developer', icon: Code2 },
+const NAV_ITEMS: {
+  key: TabKey;
+  i18nKey: 'nav_beranda' | 'nav_status' | 'nav_pesan' | 'nav_media';
+  icon: React.ComponentType<{ size?: number; strokeWidth?: number }>;
+}[] = [
+  { key: 'beranda', i18nKey: 'nav_beranda', icon: Home },
+  { key: 'status', i18nKey: 'nav_status', icon: Disc },
+  { key: 'pesan', i18nKey: 'nav_pesan', icon: MessageSquare },
+  { key: 'media', i18nKey: 'nav_media', icon: Image },
 ];
 
-export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onSelectTab, deletedCount = 0 }) => {
+export const BottomNav: React.FC<BottomNavProps> = ({
+  activeTab,
+  onSelectTab,
+  deletedCount = 0,
+  lang = 'id',
+}) => {
   return (
     <nav
       aria-label="Navigasi utama"
-      className="fixed bottom-0 left-0 right-0 z-40 bg-[#141414] border-t border-[#222222]"
+      className="fixed bottom-0 left-0 right-0 z-40 bg-[#141414] border-t border-[#222222] pb-[env(safe-area-inset-bottom)]"
     >
-      <div className="max-w-3xl mx-auto grid grid-cols-5 h-[66px] px-1">
+      <div className="max-w-3xl mx-auto grid grid-cols-4 h-[66px] px-1">
         {NAV_ITEMS.map((item) => {
           const Icon = item.icon;
           const isActive = activeTab === item.key;
@@ -53,7 +63,7 @@ export const BottomNav: React.FC<BottomNavProps> = ({ activeTab, onSelectTab, de
                   isActive ? 'text-[#FF6B00]' : 'text-[#888888]'
                 }`}
               >
-                {item.label}
+                {tr(lang, item.i18nKey)}
               </span>
             </button>
           );

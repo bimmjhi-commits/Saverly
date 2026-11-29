@@ -1,0 +1,9 @@
+{
+  "appId": "com.saverly.app",
+  "appName": "SAVERLY",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https"
+  }
+}

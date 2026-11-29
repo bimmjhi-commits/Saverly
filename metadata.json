@@ -1,6 +1,6 @@
 {
   "name": "SAVERLY",
-  "description": "SAVERLY - Simpan pesan terhapus, status WhatsApp, dan jelajahi media secara aman. Support by DAPP.",
+  "description": "SAVERLY - Simpan pesan terhapus, status WhatsApp, dan kelola media secara lokal.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }

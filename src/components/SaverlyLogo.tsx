@@ -16,19 +16,43 @@ export const SaverlyLogoIcon: React.FC<SaverlyLogoProps> = ({ size = 22, classNa
       className={className}
       aria-hidden="true"
     >
-      {/* Rounded chat bubble */}
+      {/* Speech bubble */}
       <path
-        d="M5 4.5H19C20.1046 4.5 21 5.39543 21 6.5V15.5C21 16.6046 20.1046 17.5 19 17.5H9.5L5.2 20.6C4.7 20.95 4 20.59 4 19.97V17.5C3.44772 17.5 3 17.0523 3 16.5V6.5C3 5.39543 3.89543 4.5 5 4.5Z"
+        d="M6.5 3.5H17.5C19.1569 3.5 20.5 4.84315 20.5 6.5V12.5C20.5 14.1569 19.1569 15.5 17.5 15.5H11.5L7.5 18.2L8.3 15.5H6.5C4.84315 15.5 3.5 14.1569 3.5 12.5V6.5C3.5 4.84315 4.84315 3.5 6.5 3.5Z"
         stroke="currentColor"
-        strokeWidth="1.9"
+        strokeWidth="1.8"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      {/* Download arrow inside bubble */}
+      {/* Padlock inside speech bubble */}
       <path
-        d="M12 8.2V13.8M12 13.8L9.6 11.4M12 13.8L14.4 11.4"
+        d="M10.3 8.5V7.5C10.3 6.56112 11.0611 5.8 12 5.8C12.9389 5.8 13.7 6.56112 13.7 7.5V8.5"
         stroke="currentColor"
-        strokeWidth="1.9"
+        strokeWidth="1.6"
+        strokeLinecap="round"
+      />
+      <rect
+        x="9.5"
+        y="8.5"
+        width="5"
+        height="4.2"
+        rx="1.1"
+        stroke="currentColor"
+        strokeWidth="1.6"
+        strokeLinejoin="round"
+      />
+      {/* Download arrow + tray below bubble */}
+      <path
+        d="M12 17V20.2M12 20.2L10.3 18.5M12 20.2L13.7 18.5"
+        stroke="currentColor"
+        strokeWidth="1.7"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      />
+      <path
+        d="M9 20.6V21.3C9 21.6866 9.3134 22 9.7 22H14.3C14.6866 22 15 21.6866 15 21.3V20.6"
+        stroke="currentColor"
+        strokeWidth="1.7"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
