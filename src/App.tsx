@@ -1531,7 +1531,6 @@ export default function App() {
         open={drawerOpen}
         lang={settings.language}
         onClose={() => setDrawerOpen(false)}
-        isPremium={settings.isPremium}
         batteryPercent={deviceInfo.batteryPercent}
         onNavigateTab={(tab) => {
           if (tab !== 'pesan') setPesanInitialDeleted(false);

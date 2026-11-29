@@ -47,7 +47,6 @@ interface PengaturanPageProps {
 
 type SubSheet =
   | null
-  | 'premium-info'
   | 'auto-sv-config'
   | 'keyword-notif'
   | 'backup-restore'
@@ -106,23 +105,6 @@ export const PengaturanPage: React.FC<PengaturanPageProps> = ({
   );
   const [bioCheckingDelete, setBioCheckingDelete] = useState(false);
   const restoreInputRef = useRef<HTMLInputElement | null>(null);
-
-  const handlePremiumToggle = (
-    key:
-      | 'premiumFastReply'
-      | 'premiumNotifReminder'
-      | 'premiumAnti24hStatus'
-      | 'premiumDeletedNotif'
-  ) => {
-    if (!settings.isPremium) {
-      setSubSheet('premium-info');
-      return;
-    }
-    onUpdateSettings((prev) => ({
-      ...prev,
-      [key]: !prev[key],
-    }));
-  };
 
   const openDeleteConfirm = (target: 'delete-messages' | 'delete-media' | 'delete-profile') => {
     setDeleteStep(1);
@@ -239,39 +221,6 @@ export const PengaturanPage: React.FC<PengaturanPageProps> = ({
                 }}
               />
             </div>
-          </div>
-        </section>
-
-        {/* SECTION FITUR PREMIUM */}
-        <section className="space-y-2.5">
-          <div className="text-[11px] font-mono text-[#888888] tracking-[0.2em] uppercase">
-            FITUR PREMIUM
-          </div>
-
-          <div className="space-y-2.5">
-            {(
-              [
-                { key: 'premiumFastReply', label: 'Fast Respon Pesan' },
-                { key: 'premiumNotifReminder', label: 'Pengingat Notifikasi' },
-                { key: 'premiumAnti24hStatus', label: 'Status Anti 24 Jam' },
-                { key: 'premiumDeletedNotif', label: 'Notifikasi pesan dihapus' },
-              ] as const
-            ).map((item) => (
-              <div
-                key={item.key}
-                className="bg-[#121212] border border-[#262626] rounded-[14px] p-[14px] flex items-center justify-between gap-3"
-              >
-                <span className="flex items-center gap-2 text-sm font-medium text-white min-w-0">
-                  <span className="truncate">{item.label}</span>
-                  <Lock size={13} className="text-[#888888] shrink-0" />
-                </span>
-                <SmoothToggle
-                  label={item.label}
-                  checked={settings.isPremium && settings[item.key]}
-                  onChange={() => handlePremiumToggle(item.key)}
-                />
-              </div>
-            ))}
           </div>
         </section>
 
@@ -554,36 +503,7 @@ export const PengaturanPage: React.FC<PengaturanPageProps> = ({
             className="w-full sm:max-w-md bg-[#121212] border border-[#262626] rounded-t-3xl sm:rounded-2xl p-5 space-y-4 max-h-[85vh] overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            {/* 1. Bottom Sheet: Fitur Premium */}
-            {subSheet === 'premium-info' && (
-              <>
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center gap-2.5">
-                    <Lock size={18} className="text-white" />
-                    <h2 className="text-base font-bold text-white">Fitur Premium</h2>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSubSheet(null)}
-                    className="w-8 h-8 rounded-full bg-[#1A1A1A] flex items-center justify-center text-white"
-                  >
-                    <X size={15} />
-                  </button>
-                </div>
-                <p className="text-sm text-[#A3A3A3] leading-relaxed">
-                  Fitur Premium - Hubungi Support untuk aktivasi
-                </p>
-                <button
-                  type="button"
-                  onClick={() => setSubSheet(null)}
-                  className="w-full h-11 rounded-xl bg-white text-black font-bold text-xs uppercase tracking-wider"
-                >
-                  Mengerti
-                </button>
-              </>
-            )}
-
-            {/* 2. Bottom Sheet: Atur Otomatis SV */}
+            {/* 1. Bottom Sheet: Atur Otomatis SV */}
             {subSheet === 'auto-sv-config' && (
               <>
                 <div className="flex items-center justify-between">

@@ -45,8 +45,7 @@ const DICT = {
     media_title: 'Media',
     media_make_sticker: 'BUAT STICKER',
 
-    drawer_standard: 'Mode Standar',
-    drawer_premium: 'Premium aktif',
+    drawer_local: 'Penyimpanan Lokal',
     drawer_guide: 'Panduan',
     drawer_settings: 'Pengaturan',
     drawer_quick: 'AKSES CEPAT',
@@ -97,8 +96,7 @@ const DICT = {
     media_title: 'Media',
     media_make_sticker: 'CREATE STICKER',
 
-    drawer_standard: 'Standard Mode',
-    drawer_premium: 'Premium active',
+    drawer_local: 'Local Storage',
     drawer_guide: 'Guide',
     drawer_settings: 'Settings',
     drawer_quick: 'QUICK ACCESS',

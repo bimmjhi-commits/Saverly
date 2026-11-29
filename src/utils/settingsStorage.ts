@@ -14,7 +14,6 @@ export const INDIVIDUAL_SETTING_KEYS = {
 export function createDefaultSettings(source: WhatsAppSource = 'WhatsApp'): SaverlySettings {
   return {
     source,
-    isPremium: false,
     autoSaveEnabled: false,
     autoSaveTarget: 'all',
     autoSavePrefix: 'Kontak',
@@ -22,10 +21,6 @@ export function createDefaultSettings(source: WhatsAppSource = 'WhatsApp'): Save
     saveMedia: true,
     saveProfilePhotos: true,
     saveGroupMessages: true,
-    premiumFastReply: false,
-    premiumNotifReminder: false,
-    premiumAnti24hStatus: false,
-    premiumDeletedNotif: false,
     autoDeleteOld: false,
     autoDeleteDays: 30,
     mediaFolderAccess: true,

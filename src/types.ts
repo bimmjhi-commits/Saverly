@@ -13,7 +13,6 @@ export type ModalType =
   | 'pengaturan'
   | 'otomatis-balas'
   | 'persiapan'
-  | 'premium'
   | 'confirm-clear';
 
 export type HighlightColorKey = 'orange' | 'red' | 'yellow' | 'white';
@@ -147,7 +146,6 @@ export interface DeviceInfoData {
 
 export interface SaverlySettings {
   source: WhatsAppSource;
-  isPremium: boolean;
   autoSaveEnabled: boolean;
   autoSaveTarget: 'all' | 'regular' | 'business';
   autoSavePrefix: string;
@@ -155,10 +153,6 @@ export interface SaverlySettings {
   saveMedia: boolean;
   saveProfilePhotos: boolean;
   saveGroupMessages: boolean;
-  premiumFastReply: boolean;
-  premiumNotifReminder: boolean;
-  premiumAnti24hStatus: boolean;
-  premiumDeletedNotif: boolean;
   autoDeleteOld: boolean;
   autoDeleteDays: 30 | 90;
   mediaFolderAccess: boolean;

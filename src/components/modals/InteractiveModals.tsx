@@ -5,7 +5,6 @@ import {
   Trash2,
   Reply,
   FolderOpen,
-  Lock,
 } from 'lucide-react';
 import {
   AutoReplyRule,
@@ -107,8 +106,6 @@ export const InteractiveModals: React.FC<InteractiveModalsProps> = ({
         return 'Otomatis Balas';
       case 'persiapan':
         return selectedPrep?.title ?? 'Persiapan';
-      case 'premium':
-        return 'Fitur Premium';
       case 'confirm-clear':
         return 'Bersihkan Data';
       default:
@@ -445,32 +442,6 @@ export const InteractiveModals: React.FC<InteractiveModalsProps> = ({
                   Aktifkan Penyimpanan Persisten
                 </button>
               )}
-            </div>
-          )}
-
-          {modal === 'premium' && (
-            <div className="space-y-4">
-              <div className="bg-[#0A0A0A] border border-[#262626] rounded-2xl p-4 flex items-center gap-3">
-                <Lock size={22} className="text-white shrink-0" />
-                <div>
-                  <div className="text-sm font-bold text-white">
-                    {settings.isPremium ? 'Status Premium Aktif' : 'Fitur Premium'}
-                  </div>
-                  <div className="text-xs text-[#888888] mt-0.5 leading-relaxed">
-                    {settings.isPremium
-                      ? 'Seluruh fitur premium aktif di perangkat ini.'
-                      : 'Fitur Premium - Hubungi Support untuk aktivasi'}
-                  </div>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={onClose}
-                className="w-full h-11 rounded-xl bg-white text-black font-bold text-xs uppercase tracking-wider"
-              >
-                Mengerti
-              </button>
             </div>
           )}
         </div>

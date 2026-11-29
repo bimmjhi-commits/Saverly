@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  ArrowRight,
   BookOpen,
   SlidersHorizontal,
   UserPlus,
@@ -20,7 +19,6 @@ import { LangCode, tr } from '../utils/i18n';
 interface SideDrawerProps {
   open: boolean;
   onClose: () => void;
-  isPremium: boolean;
   batteryPercent: number | null;
   lang?: LangCode;
   onNavigateTab: (tab: TabKey) => void;
@@ -36,7 +34,6 @@ interface SideDrawerProps {
 export const SideDrawer: React.FC<SideDrawerProps> = ({
   open,
   onClose,
-  isPremium,
   batteryPercent,
   lang = 'id',
   onNavigateTab,
@@ -89,45 +86,25 @@ export const SideDrawer: React.FC<SideDrawerProps> = ({
         <div>
           <div className="bg-[#141414] border border-[#FF6B00]/55 rounded-2xl p-3.5">
             <div className="flex items-center justify-between gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onClose();
-                  onOpenModal('premium');
-                }}
-                className="flex items-center gap-3 text-left min-w-0 flex-1"
-              >
+              <div className="flex items-center gap-3 text-left min-w-0 flex-1">
                 <span className="w-10 h-10 rounded-full bg-[#0A0A0A] border border-[#222222] flex items-center justify-center text-white shrink-0">
                   <SaverlyLogoIcon size={19} />
                 </span>
                 <div className="min-w-0">
                   <div className="text-[15px] font-bold text-white truncate">SAVERLY</div>
                   <div className="text-xs text-[#888888] truncate">
-                    {isPremium ? tr(lang, 'drawer_premium') : tr(lang, 'drawer_standard')}
+                    {tr(lang, 'drawer_local')}
                   </div>
                 </div>
-              </button>
-              <div className="flex items-center gap-1 shrink-0">
-                <button
-                  type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenModal('premium');
-                  }}
-                  aria-label="Detail status akun"
-                  className="p-1.5 text-[#888888] hover:text-white"
-                >
-                  <ArrowRight size={15} />
-                </button>
-                <button
-                  type="button"
-                  onClick={onClose}
-                  aria-label="Tutup menu"
-                  className="p-1.5 text-[#888888] hover:text-white sm:hidden"
-                >
-                  <X size={15} />
-                </button>
               </div>
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Tutup menu"
+                className="p-1.5 text-[#888888] hover:text-white sm:hidden shrink-0"
+              >
+                <X size={15} />
+              </button>
             </div>
 
             <div className="mt-4 pt-3 border-t border-[#222222] flex items-end justify-between">
