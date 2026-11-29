@@ -19,10 +19,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Reply
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -54,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import com.saverly.app.BuildConfig
+import com.saverly.app.data.ActivityLogEntity
 import com.saverly.app.data.LockMethod
 import com.saverly.app.data.SaverlySettingsState
 import com.saverly.app.ui.theme.BgBlack
@@ -68,6 +73,8 @@ private enum class SettingsDialog {
     APP_LOCK,
     HIGHLIGHT_WORDS,
     KEYWORD_NOTIFS,
+    AUTO_SV,
+    AUTO_RESPONSE,
     DELETE_MESSAGES,
     DELETE_LOGS
 }
@@ -76,9 +83,15 @@ private enum class SettingsDialog {
 fun PengaturanScreen(
     activity: FragmentActivity,
     settings: SaverlySettingsState,
+    activityLogs: List<ActivityLogEntity>,
     hasLockConfigured: Boolean,
+    safFolderGranted: Boolean = false,
+    batteryOptIgnored: Boolean = true,
     onClose: () -> Unit,
     onUpdateSettings: ((SaverlySettingsState) -> SaverlySettingsState) -> Unit,
+    onScanAutoSvNow: () -> Unit,
+    onPickWhatsAppFolder: () -> Unit = {},
+    onRequestIgnoreBatteryOpt: () -> Unit = {},
     onToggleForegroundService: (Boolean) -> Unit,
     onSetLockSecret: (LockMethod, String) -> Unit,
     onClearLock: () -> Unit,
@@ -88,6 +101,9 @@ fun PengaturanScreen(
 ) {
     var activeDialog by remember { mutableStateOf(SettingsDialog.NONE) }
     var deleteConfirmStep by remember { mutableIntStateOf(1) }
+    val autoSvLogs = remember(activityLogs) {
+        activityLogs.filter { it.actionType == "auto_sv" }
+    }
 
     Column(
         modifier = Modifier
@@ -172,15 +188,29 @@ fun PengaturanScreen(
             ActionCard(
                 icon = Icons.Default.Highlight,
                 title = "SOROT KATA",
-                subtitle = "${settings.highlightedWords.size} kata disorot",
+                subtitle = "${if (settings.highlightWordsEnabled) "Aktif" else "Mati"} • ${settings.highlightedWords.size} kata disorot",
                 onClick = { activeDialog = SettingsDialog.HIGHLIGHT_WORDS }
             )
 
             ActionCard(
                 icon = Icons.Default.NotificationsActive,
-                title = "NOTIFIKASI KATA KUNCI",
-                subtitle = "${settings.keywordNotifications.size} kata kunci aktif",
+                title = "ALARM KATA KUNCI",
+                subtitle = "${if (settings.keywordAlertEnabled) "Aktif" else "Mati"} • ${settings.keywordNotifications.size} kata • Getar ${if (settings.keywordVibrationEnabled) "Aktif" else "Mati"}",
                 onClick = { activeDialog = SettingsDialog.KEYWORD_NOTIFS }
+            )
+
+            ActionCard(
+                icon = Icons.Default.Visibility,
+                title = "AUTO SV (STATUS SAVER)",
+                subtitle = "${if (settings.autoSvEnabled) "Aktif" else "Mati"} • ${autoSvLogs.size} status tersimpan",
+                onClick = { activeDialog = SettingsDialog.AUTO_SV }
+            )
+
+            ActionCard(
+                icon = Icons.Default.Reply,
+                title = "AUTO RESPONSE",
+                subtitle = "${if (settings.autoResponseEnabled) "Aktif" else "Mati"} • ${settings.autoResponseRules.size} aturan",
+                onClick = { activeDialog = SettingsDialog.AUTO_RESPONSE }
             )
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -260,6 +290,20 @@ fun PengaturanScreen(
                 }
             )
 
+            ActionCard(
+                icon = Icons.Default.CreateNewFolder,
+                title = "FOLDER WHATSAPP (SAF)",
+                subtitle = if (safFolderGranted) "Terhubung ke folder WhatsApp Media" else "Ketuk untuk memilih folder WhatsApp/Media",
+                onClick = onPickWhatsAppFolder
+            )
+
+            ActionCard(
+                icon = Icons.Default.BatterySaver,
+                title = "OPTIMASI BATERAI",
+                subtitle = if (batteryOptIgnored) "Dikecualikan — layanan tetap aktif" else "Ketuk agar tidak dihentikan sistem",
+                onClick = onRequestIgnoreBatteryOpt
+            )
+
             Spacer(modifier = Modifier.height(6.dp))
             SectionTitle("HAPUS DATA")
 
@@ -311,7 +355,7 @@ fun PengaturanScreen(
         }
 
         SettingsDialog.HIGHLIGHT_WORDS -> {
-            WordListDialog(
+            WordListManageDialog(
                 title = "Sorot Kata",
                 hint = "Masukkan kata untuk disorot...",
                 words = settings.highlightedWords,
@@ -326,16 +370,26 @@ fun PengaturanScreen(
         }
 
         SettingsDialog.KEYWORD_NOTIFS -> {
-            WordListDialog(
-                title = "Notifikasi Kata Kunci",
-                hint = "Masukkan kata pemicu notifikasi...",
-                words = settings.keywordNotifications,
-                onAdd = { w ->
-                    onUpdateSettings { it.copy(keywordNotifications = (it.keywordNotifications + w).distinct()) }
-                },
-                onRemove = { w ->
-                    onUpdateSettings { it.copy(keywordNotifications = it.keywordNotifications.filterNot { item -> item == w }) }
-                },
+            KeywordAlarmManageDialog(
+                settings = settings,
+                onUpdateSettings = onUpdateSettings,
+                onDismiss = { activeDialog = SettingsDialog.NONE }
+            )
+        }
+
+        SettingsDialog.AUTO_SV -> {
+            AutoSvLogsDialog(
+                autoSvEnabled = settings.autoSvEnabled,
+                logs = autoSvLogs,
+                onScanNow = onScanAutoSvNow,
+                onDismiss = { activeDialog = SettingsDialog.NONE }
+            )
+        }
+
+        SettingsDialog.AUTO_RESPONSE -> {
+            AutoResponseManageDialog(
+                settings = settings,
+                onUpdateSettings = onUpdateSettings,
                 onDismiss = { activeDialog = SettingsDialog.NONE }
             )
         }
@@ -635,94 +689,6 @@ private fun AppLockDialog(
         dismissButton = {
             TextButton(onClick = onDismiss) {
                 Text("Batal", color = Color.White)
-            }
-        }
-    )
-}
-
-@Composable
-private fun WordListDialog(
-    title: String,
-    hint: String,
-    words: List<String>,
-    onAdd: (String) -> Unit,
-    onRemove: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    var input by remember { mutableStateOf("") }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = CardDark,
-        title = { Text(title, color = Color.White, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = input,
-                        onValueChange = { input = it },
-                        singleLine = true,
-                        placeholder = { Text(hint, color = TextMuted, fontSize = 12.sp) },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = Color.White,
-                            unfocusedBorderColor = CardBorder,
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White
-                        ),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = {
-                            val trimmed = input.trim()
-                            if (trimmed.isNotEmpty()) {
-                                onAdd(trimmed)
-                                input = ""
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
-                    ) {
-                        Text("+")
-                    }
-                }
-
-                if (words.isEmpty()) {
-                    Text("Belum ada kata ditambahkan.", color = TextMuted, fontSize = 12.sp)
-                } else {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        words.forEach { word ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(BgBlack)
-                                    .border(1.dp, CardBorder, RoundedCornerShape(10.dp))
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(word, color = Color.White, fontSize = 13.sp)
-                                Text(
-                                    text = "Hapus",
-                                    color = DangerRed,
-                                    fontSize = 11.sp,
-                                    modifier = Modifier.clickable { onRemove(word) }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                colors = ButtonDefaults.buttonColors(containerColor = Color.White, contentColor = Color.Black)
-            ) {
-                Text("Selesai")
             }
         }
     )

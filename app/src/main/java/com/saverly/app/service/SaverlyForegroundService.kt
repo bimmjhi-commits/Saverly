@@ -13,8 +13,21 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import com.saverly.app.MainActivity
 import com.saverly.app.R
+import com.saverly.app.data.SettingsRepository
+import com.saverly.app.util.MediaScanner
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 
 class SaverlyForegroundService : Service() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var autoSvJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -33,7 +46,7 @@ class SaverlyForegroundService : Service() {
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle("SAVERLY Ghost Mode Aktif")
-            .setContentText("Memantau pesan masuk & terhapus secara lokal")
+            .setContentText("Memantau pesan masuk, status & balasan otomatis secara lokal")
             .setOngoing(true)
             .setSilent(true)
             .setContentIntent(pendingIntent)
@@ -47,7 +60,27 @@ class SaverlyForegroundService : Service() {
         }
 
         ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, serviceType)
+        startAutoSvLoop()
         return START_STICKY
+    }
+
+    private fun startAutoSvLoop() {
+        if (autoSvJob?.isActive == true) return
+        autoSvJob = serviceScope.launch {
+            while (isActive) {
+                val settings = SettingsRepository.getInstance(applicationContext).state.value
+                if (settings.autoSvEnabled) {
+                    MediaScanner.runAutoSvScan(applicationContext)
+                }
+                delay(60_000L)
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        autoSvJob?.cancel()
+        serviceScope.cancel()
     }
 
     private fun ensureNotificationChannel() {

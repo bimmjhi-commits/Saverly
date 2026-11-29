@@ -1,6 +1,7 @@
 package com.saverly.app
 
 import android.Manifest
+import android.content.Intent
 import android.os.Build
 import android.os.Bundle
 import android.widget.Toast
@@ -120,6 +121,12 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
     var mediaPermGranted by remember {
         mutableStateOf(PermissionHelper.isMediaPermissionGranted(context))
     }
+    var safFolderGranted by remember {
+        mutableStateOf(PermissionHelper.hasPersistedWhatsAppTree(context, settings.whatsappTreeUri))
+    }
+    var batteryOptIgnored by remember {
+        mutableStateOf(PermissionHelper.isIgnoringBatteryOptimizations(context))
+    }
     var mediaItems by remember { mutableStateOf<List<LocalMediaItem>>(emptyList()) }
 
     val refreshMedia = remember(context) {
@@ -134,11 +141,33 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
         }
     }
 
+    val runAutoSvScan: (Boolean) -> Unit = remember(context) {
+        { showFeedback ->
+            scope.launch {
+                val count = MediaScanner.runAutoSvScan(context)
+                refreshMedia()
+                if (showFeedback) {
+                    val msg = if (count > 0) {
+                        "Auto SV menyimpan $count status baru."
+                    } else {
+                        "Tidak ada status baru untuk disimpan."
+                    }
+                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     val refreshPermissions: () -> Unit = {
         notifListenerEnabled = PermissionHelper.isNotificationListenerEnabled(context)
         postNotifGranted = PermissionHelper.isPostNotificationsGranted(context)
         mediaPermGranted = PermissionHelper.isMediaPermissionGranted(context)
+        safFolderGranted = PermissionHelper.hasPersistedWhatsAppTree(context, settings.whatsappTreeUri)
+        batteryOptIgnored = PermissionHelper.isIgnoringBatteryOptimizations(context)
         refreshMedia()
+        if (settings.autoSvEnabled && (mediaPermGranted || safFolderGranted)) {
+            runAutoSvScan(false)
+        }
     }
 
     val postNotifLauncher = rememberLauncherForActivityResult(
@@ -157,11 +186,38 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
     ) { _ ->
         mediaPermGranted = PermissionHelper.isMediaPermissionGranted(context)
         refreshMedia()
+        if (settings.autoSvEnabled && (mediaPermGranted || safFolderGranted)) {
+            runAutoSvScan(false)
+        }
         Toast.makeText(
             context,
             if (mediaPermGranted) "Izin media diaktifkan." else "Izin media belum diberikan.",
             Toast.LENGTH_SHORT
         ).show()
+    }
+
+    val safFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree()
+    ) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            settingsRepo.updateSettings { it.copy(whatsappTreeUri = uri.toString()) }
+            safFolderGranted = PermissionHelper.hasPersistedWhatsAppTree(context, uri.toString())
+            refreshMedia()
+            if (settings.autoSvEnabled) {
+                runAutoSvScan(true)
+            }
+            Toast.makeText(context, "Folder WhatsApp berhasil dihubungkan.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val pickWhatsAppFolder: () -> Unit = {
+        safFolderLauncher.launch(PermissionHelper.whatsappInitialTreeUri())
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -175,8 +231,14 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(mediaPermGranted, settings.mediaFolderAccess) {
+    LaunchedEffect(mediaPermGranted, safFolderGranted, settings.mediaFolderAccess) {
         refreshMedia()
+    }
+
+    LaunchedEffect(settings.autoSvEnabled, mediaPermGranted, safFolderGranted) {
+        if (settings.autoSvEnabled && (mediaPermGranted || safFolderGranted)) {
+            runAutoSvScan(false)
+        }
     }
 
     LaunchedEffect(settings.foregroundServiceEnabled) {
@@ -201,9 +263,15 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
         PengaturanScreen(
             activity = activity,
             settings = settings,
+            activityLogs = activityLogs,
             hasLockConfigured = settingsRepo.hasLockConfigured(),
+            safFolderGranted = safFolderGranted,
+            batteryOptIgnored = batteryOptIgnored,
             onClose = { showSettings = false },
             onUpdateSettings = { settingsRepo.updateSettings(it) },
+            onScanAutoSvNow = { runAutoSvScan(true) },
+            onPickWhatsAppFolder = pickWhatsAppFolder,
+            onRequestIgnoreBatteryOpt = { PermissionHelper.openBatteryOptimizationSettings(context) },
             onToggleForegroundService = { enabled ->
                 settingsRepo.updateSettings { it.copy(foregroundServiceEnabled = enabled) }
                 Toast.makeText(
@@ -233,6 +301,7 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
         }
     }
     val statusItems = remember(mediaItems) { mediaItems.filter { it.isStatus } }
+    val autoSvLogs = remember(activityLogs) { activityLogs.filter { it.actionType == "auto_sv" } }
 
     Scaffold(
         containerColor = BgBlack,
@@ -284,9 +353,13 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
                         notifListenerEnabled = notifListenerEnabled,
                         postNotifGranted = postNotifGranted,
                         mediaPermGranted = mediaPermGranted,
+                        safFolderGranted = safFolderGranted,
+                        batteryOptIgnored = batteryOptIgnored,
                         onChangeSource = { pkg ->
                             settingsRepo.updateSettings { it.copy(sourcePackage = pkg) }
                         },
+                        onUpdateSettings = { settingsRepo.updateSettings(it) },
+                        onScanAutoSvNow = { runAutoSvScan(true) },
                         onOpenSettings = { showSettings = true },
                         onOpenNotifListenerSettings = {
                             PermissionHelper.openNotificationListenerSettings(context)
@@ -301,6 +374,10 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
                         onRequestMediaPerm = {
                             mediaPermLauncher.launch(PermissionHelper.requiredMediaPermissions())
                         },
+                        onPickWhatsAppFolder = pickWhatsAppFolder,
+                        onRequestIgnoreBatteryOpt = {
+                            PermissionHelper.openBatteryOptimizationSettings(context)
+                        },
                         onToggleForegroundService = {
                             val next = !settings.foregroundServiceEnabled
                             settingsRepo.updateSettings { it.copy(foregroundServiceEnabled = next) }
@@ -314,11 +391,23 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
                         emptyTitle = "Belum ada status ditemukan",
                         emptySubtitle = "Tonton status WhatsApp teman Anda lalu ketuk muat ulang untuk menampilkannya di sini.",
                         items = statusItems,
+                        isStatusTab = true,
+                        autoSvEnabled = settings.autoSvEnabled,
+                        autoSvLogs = autoSvLogs,
+                        onToggleAutoSv = { enabled ->
+                            settingsRepo.updateSettings { it.copy(autoSvEnabled = enabled) }
+                            if (enabled && (mediaPermGranted || safFolderGranted)) {
+                                runAutoSvScan(true)
+                            }
+                        },
+                        onScanAutoSvNow = { runAutoSvScan(true) },
                         mediaPermGranted = mediaPermGranted,
+                        safFolderGranted = safFolderGranted,
                         mediaFolderEnabled = settings.mediaFolderAccess,
                         onRequestMediaPerm = {
                             mediaPermLauncher.launch(PermissionHelper.requiredMediaPermissions())
                         },
+                        onPickWhatsAppFolder = pickWhatsAppFolder,
                         onRefresh = { refreshMedia() },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
@@ -327,7 +416,7 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
                 MainTab.PESAN -> {
                     PesanScreen(
                         messages = filteredMessages,
-                        highlightedWords = settings.highlightedWords,
+                        highlightedWords = if (settings.highlightWordsEnabled) settings.highlightedWords else emptyList(),
                         onTogglePin = { id, pinned ->
                             scope.launch(Dispatchers.IO) {
                                 db.savedMessageDao().updatePinned(id, pinned)
@@ -346,13 +435,16 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
                     MediaGalleryScreen(
                         title = "Media",
                         emptyTitle = "Belum ada media tersimpan",
-                        emptySubtitle = "Foto dan video WhatsApp yang tersimpan di perangkat akan muncul otomatis setelah izin media diberikan.",
+                        emptySubtitle = "Media ini tidak disertakan dalam notifikasi WhatsApp atau belum tersimpan di folder WhatsApp pada perangkat.",
                         items = mediaItems,
+                        isStatusTab = false,
                         mediaPermGranted = mediaPermGranted,
+                        safFolderGranted = safFolderGranted,
                         mediaFolderEnabled = settings.mediaFolderAccess,
                         onRequestMediaPerm = {
                             mediaPermLauncher.launch(PermissionHelper.requiredMediaPermissions())
                         },
+                        onPickWhatsAppFolder = pickWhatsAppFolder,
                         onRefresh = { refreshMedia() },
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )

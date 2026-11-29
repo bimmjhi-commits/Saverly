@@ -19,17 +19,29 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BatterySaver
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.CreateNewFolder
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.Highlight
 import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.Reply
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Sync
+import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,6 +63,14 @@ import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Locale
 
+private enum class BerandaFeatureDialog {
+    NONE,
+    HIGHLIGHT_WORDS,
+    KEYWORD_ALARM,
+    AUTO_SV,
+    AUTO_RESPONSE
+}
+
 @Composable
 fun BerandaScreen(
     settings: SaverlySettingsState,
@@ -60,14 +80,24 @@ fun BerandaScreen(
     notifListenerEnabled: Boolean,
     postNotifGranted: Boolean,
     mediaPermGranted: Boolean,
+    safFolderGranted: Boolean = false,
+    batteryOptIgnored: Boolean = true,
     onChangeSource: (String) -> Unit,
+    onUpdateSettings: ((SaverlySettingsState) -> SaverlySettingsState) -> Unit,
+    onScanAutoSvNow: () -> Unit,
     onOpenSettings: () -> Unit,
     onOpenNotifListenerSettings: () -> Unit,
     onRequestPostNotif: () -> Unit,
     onRequestMediaPerm: () -> Unit,
+    onPickWhatsAppFolder: () -> Unit = {},
+    onRequestIgnoreBatteryOpt: () -> Unit = {},
     onToggleForegroundService: () -> Unit
 ) {
     val scroll = rememberScrollState()
+    var activeDialog by remember { mutableStateOf(BerandaFeatureDialog.NONE) }
+    val autoSvLogs = remember(activityLogs) {
+        activityLogs.filter { it.actionType == "auto_sv" }
+    }
 
     Column(
         modifier = Modifier
@@ -213,6 +243,66 @@ fun BerandaScreen(
             }
         }
 
+        // Feature Cards surfaced directly on Beranda
+        Text(
+            text = "FITUR PINTAR & OTOMATIS",
+            fontSize = 11.sp,
+            fontFamily = FontFamily.Monospace,
+            color = TextMuted,
+            letterSpacing = 1.8.sp
+        )
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FeatureToggleCard(
+                icon = Icons.Default.Highlight,
+                title = "Sorot Kata",
+                subtitle = "${settings.highlightedWords.size} kata disorot warna oren • Ketuk untuk atur",
+                checked = settings.highlightWordsEnabled,
+                onCheckedChange = { checked ->
+                    onUpdateSettings { it.copy(highlightWordsEnabled = checked) }
+                },
+                onClick = { activeDialog = BerandaFeatureDialog.HIGHLIGHT_WORDS }
+            )
+
+            FeatureToggleCard(
+                icon = Icons.Default.NotificationsActive,
+                title = "Alarm Kata Kunci",
+                subtitle = "${settings.keywordNotifications.size} kata • Getar ${if (settings.keywordVibrationEnabled) "Aktif" else "Mati"} • Ketuk atur",
+                checked = settings.keywordAlertEnabled,
+                onCheckedChange = { checked ->
+                    onUpdateSettings { it.copy(keywordAlertEnabled = checked) }
+                },
+                onClick = { activeDialog = BerandaFeatureDialog.KEYWORD_ALARM }
+            )
+
+            FeatureToggleCard(
+                icon = Icons.Default.Visibility,
+                title = "Auto SV (Status Saver)",
+                subtitle = "Simpan status WA otomatis tanpa ketahuan • ${autoSvLogs.size} tersimpan",
+                checked = settings.autoSvEnabled,
+                onCheckedChange = { checked ->
+                    onUpdateSettings { it.copy(autoSvEnabled = checked) }
+                    if (checked) onScanAutoSvNow()
+                },
+                onClick = { activeDialog = BerandaFeatureDialog.AUTO_SV }
+            )
+
+            FeatureToggleCard(
+                icon = Icons.Default.Reply,
+                title = "Auto Response",
+                subtitle = "${settings.autoResponseRules.size} aturan • Jam ${
+                    formatHourMinute(settings.autoResponseStartHour, settings.autoResponseStartMinute)
+                }-${
+                    formatHourMinute(settings.autoResponseEndHour, settings.autoResponseEndMinute)
+                }",
+                checked = settings.autoResponseEnabled,
+                onCheckedChange = { checked ->
+                    onUpdateSettings { it.copy(autoResponseEnabled = checked) }
+                },
+                onClick = { activeDialog = BerandaFeatureDialog.AUTO_RESPONSE }
+            )
+        }
+
         // Native Android Permissions Section
         Text(
             text = "PERSIAPAN IZIN ANDROID",
@@ -227,7 +317,7 @@ fun BerandaScreen(
                 icon = Icons.Default.Security,
                 title = "Akses Notifikasi WhatsApp",
                 subtitle = if (notifListenerEnabled) {
-                    "Aktif — menangkap pesan masuk & terhapus"
+                    "Aktif — menangkap pesan masuk, media & auto balas"
                 } else {
                     "Wajib aktifkan di Pengaturan Akses Notifikasi"
                 },
@@ -237,10 +327,10 @@ fun BerandaScreen(
             )
 
             PermissionCard(
-                icon = Icons.Default.NotificationsActive,
+                icon = Icons.Default.AutoAwesome,
                 title = "Izin Notifikasi Android",
                 subtitle = if (postNotifGranted) {
-                    "Diizinkan untuk peringatan kata kunci & layanan"
+                    "Diizinkan untuk alarm kata kunci & layanan"
                 } else {
                     "Ketuk untuk meminta izin POST_NOTIFICATIONS"
                 },
@@ -251,15 +341,41 @@ fun BerandaScreen(
 
             PermissionCard(
                 icon = Icons.Default.FolderOpen,
-                title = "Akses Media & Status",
+                title = "Akses Media & Audio",
                 subtitle = if (mediaPermGranted) {
-                    "Diizinkan membaca foto & video WhatsApp"
+                    "Diizinkan membaca foto, video, audio & stiker"
                 } else {
-                    "Ketuk untuk meminta izin penyimpanan media"
+                    "Ketuk untuk meminta izin foto, video & audio"
                 },
                 active = mediaPermGranted,
                 actionLabel = if (mediaPermGranted) "AKTIF" else "IZINKAN",
                 onClick = onRequestMediaPerm
+            )
+
+            PermissionCard(
+                icon = Icons.Default.CreateNewFolder,
+                title = "Folder WhatsApp (Android 11+)",
+                subtitle = if (safFolderGranted) {
+                    "Terhubung — Auto SV, Stiker & Voice Note aktif penuh"
+                } else {
+                    "Pilih folder Android/media/.../WhatsApp/Media"
+                },
+                active = safFolderGranted,
+                actionLabel = if (safFolderGranted) "AKTIF" else "PILIH",
+                onClick = onPickWhatsAppFolder
+            )
+
+            PermissionCard(
+                icon = Icons.Default.BatterySaver,
+                title = "Bebas Optimasi Baterai",
+                subtitle = if (batteryOptIgnored) {
+                    "Aktif — alarm & auto response tidak dimatikan sistem"
+                } else {
+                    "Disarankan agar layanan tidak berhenti di latar"
+                },
+                active = batteryOptIgnored,
+                actionLabel = if (batteryOptIgnored) "AKTIF" else "ATUR",
+                onClick = onRequestIgnoreBatteryOpt
             )
 
             PermissionCard(
@@ -288,6 +404,118 @@ fun BerandaScreen(
         ActivityChartCard(activityLogs = activityLogs)
 
         Spacer(modifier = Modifier.height(12.dp))
+    }
+
+    when (activeDialog) {
+        BerandaFeatureDialog.HIGHLIGHT_WORDS -> {
+            WordListManageDialog(
+                title = "Sorot Kata",
+                hint = "Masukkan kata untuk disorot...",
+                words = settings.highlightedWords,
+                onAdd = { w ->
+                    onUpdateSettings { it.copy(highlightedWords = (it.highlightedWords + w).distinct()) }
+                },
+                onRemove = { w ->
+                    onUpdateSettings { it.copy(highlightedWords = it.highlightedWords.filterNot { item -> item == w }) }
+                },
+                onDismiss = { activeDialog = BerandaFeatureDialog.NONE }
+            )
+        }
+
+        BerandaFeatureDialog.KEYWORD_ALARM -> {
+            KeywordAlarmManageDialog(
+                settings = settings,
+                onUpdateSettings = onUpdateSettings,
+                onDismiss = { activeDialog = BerandaFeatureDialog.NONE }
+            )
+        }
+
+        BerandaFeatureDialog.AUTO_SV -> {
+            AutoSvLogsDialog(
+                autoSvEnabled = settings.autoSvEnabled,
+                logs = autoSvLogs,
+                onScanNow = onScanAutoSvNow,
+                onDismiss = { activeDialog = BerandaFeatureDialog.NONE }
+            )
+        }
+
+        BerandaFeatureDialog.AUTO_RESPONSE -> {
+            AutoResponseManageDialog(
+                settings = settings,
+                onUpdateSettings = onUpdateSettings,
+                onDismiss = { activeDialog = BerandaFeatureDialog.NONE }
+            )
+        }
+
+        BerandaFeatureDialog.NONE -> Unit
+    }
+}
+
+@Composable
+private fun FeatureToggleCard(
+    icon: ImageVector,
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(CardDark)
+            .border(
+                1.dp,
+                if (checked) AccentOrange.copy(alpha = 0.45f) else CardBorder,
+                RoundedCornerShape(14.dp)
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(BgBlack)
+                .border(1.dp, CardBorder, RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (checked) AccentOrange else Color.White,
+                modifier = Modifier.size(19.dp)
+            )
+        }
+
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = title,
+                fontSize = 14.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = Color.White
+            )
+            Text(
+                text = subtitle,
+                fontSize = 11.sp,
+                color = TextMuted,
+                lineHeight = 15.sp
+            )
+        }
+
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            colors = SwitchDefaults.colors(
+                checkedThumbColor = Color.Black,
+                checkedTrackColor = AccentOrange,
+                uncheckedThumbColor = TextMuted,
+                uncheckedTrackColor = BgBlack
+            )
+        )
     }
 }
 
