@@ -8,7 +8,7 @@ on:
 
 jobs:
   build-release:
-    name: Build Android APK & AAB Release
+    name: Build Android APK Release
     runs-on: ubuntu-latest
 
     steps:
@@ -137,104 +137,64 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleRelease --stacktrace
 
-      - name: Build AAB Release
-        run: |
-          cd android
-          ./gradlew bundleRelease --stacktrace
-
-      - name: Check Keystore Secrets
-        id: check_keystore
+      - name: Sign & Verify Release APK
         env:
           KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KS_STOREPASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KS_KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          BUILD_TOOLS=$(ls -d "${SDK_DIR}/build-tools/"* | sort -V | tail -n 1)
+          echo "Using Android build-tools: $BUILD_TOOLS"
+
           if [ -n "$KS_B64" ] && [ -n "$KS_ALIAS" ] && [ -n "$KS_STOREPASS" ] && [ -n "$KS_KEYPASS" ]; then
-            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+            echo "Signing APK dengan Release Keystore dari GitHub Secrets..."
+            echo "$KS_B64" | base64 --decode > /tmp/saverly-signing.keystore
+            ALIAS="$KS_ALIAS"
+            STOREPASS="$KS_STOREPASS"
+            KEYPASS="$KS_KEYPASS"
           else
-            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
-            echo "::warning::BUAT KEYSTORE DULU DI SECRETS"
-            echo "BUAT KEYSTORE DULU DI SECRETS"
+            echo "GitHub Secrets keystore belum diisi — membuat keystore signing otomatis agar APK langsung bisa di-install..."
+            ALIAS="saverly"
+            STOREPASS="saverly123"
+            KEYPASS="saverly123"
+            keytool -genkeypair -v \
+              -keystore /tmp/saverly-signing.keystore \
+              -alias "$ALIAS" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -storepass "$STOREPASS" \
+              -keypass "$KEYPASS" \
+              -dname "CN=SAVERLY, OU=Mobile, O=SAVERLY, L=Jakarta, S=Jakarta, C=ID"
           fi
 
-      - name: Sign Release APK
-        id: sign_apk
-        if: steps.check_keystore.outputs.has_keystore == 'true'
-        uses: r0adkll/sign-android-release@v1
-        with:
-          releaseDirectory: android/app/build/outputs/apk/release
-          signingKeyBase64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          alias: ${{ secrets.ANDROID_KEY_ALIAS }}
-          keyStorePassword: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          keyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
-
-      - name: Prepare Release Artifacts (Signed)
-        if: steps.check_keystore.outputs.has_keystore == 'true'
-        env:
-          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          KS_STOREPASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          KS_KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
-          SIGNED_APK_PATH: ${{ steps.sign_apk.outputs.signedReleaseFile }}
-        run: |
-          mkdir -p release-artifacts
-          if [ -n "$SIGNED_APK_PATH" ] && [ -f "$SIGNED_APK_PATH" ]; then
-            cp "$SIGNED_APK_PATH" release-artifacts/saverly-release.apk
-          else
-            SIGNED_FOUND=$(find android/app/build/outputs/apk/release -maxdepth 1 -name "*signed*.apk" -o -name "app-release.apk" | head -n 1)
-            cp "$SIGNED_FOUND" release-artifacts/saverly-release.apk
-          fi
-
-          AAB_FILE=$(find android/app/build/outputs/bundle/release -maxdepth 1 -name "*.aab" | head -n 1)
-          echo "$KS_B64" | base64 --decode > /tmp/saverly-release.keystore
-          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
-            -keystore /tmp/saverly-release.keystore \
-            -storepass "$KS_STOREPASS" \
-            -keypass "$KS_KEYPASS" \
-            "$AAB_FILE" "$KS_ALIAS"
-          rm -f /tmp/saverly-release.keystore
-          cp "$AAB_FILE" release-artifacts/saverly-release.aab
-
-      - name: Prepare Release Artifacts (Unsigned Fallback)
-        if: steps.check_keystore.outputs.has_keystore != 'true'
-        run: |
-          mkdir -p release-artifacts
-          echo "::warning::BUAT KEYSTORE DULU DI SECRETS"
-          echo "BUAT KEYSTORE DULU DI SECRETS"
           UNSIGNED_APK=$(find android/app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
-          AAB_FILE=$(find android/app/build/outputs/bundle/release -maxdepth 1 -name "*.aab" | head -n 1)
-          cp "$UNSIGNED_APK" release-artifacts/saverly-release-unsigned.apk
-          cp "$AAB_FILE" release-artifacts/saverly-release-unsigned.aab
+          if [ -z "$UNSIGNED_APK" ]; then
+            echo "::error::File APK release tidak ditemukan!"
+            exit 1
+          fi
+
+          mkdir -p release-artifacts
+          "$BUILD_TOOLS/zipalign" -v -p 4 "$UNSIGNED_APK" /tmp/saverly-aligned.apk
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks /tmp/saverly-signing.keystore \
+            --ks-key-alias "$ALIAS" \
+            --ks-pass "pass:$STOREPASS" \
+            --key-pass "pass:$KEYPASS" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out release-artifacts/saverly-release-signed.apk \
+            /tmp/saverly-aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify --verbose release-artifacts/saverly-release-signed.apk
+          rm -f /tmp/saverly-signing.keystore /tmp/saverly-aligned.apk
 
       - name: Upload Signed Release APK
-        if: steps.check_keystore.outputs.has_keystore == 'true'
         uses: actions/upload-artifact@v4
         with:
-          name: saverly-release.apk
-          path: release-artifacts/saverly-release.apk
-          retention-days: 30
-
-      - name: Upload Signed Release AAB
-        if: steps.check_keystore.outputs.has_keystore == 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: saverly-release.aab
-          path: release-artifacts/saverly-release.aab
-          retention-days: 30
-
-      - name: Upload Unsigned Release APK
-        if: steps.check_keystore.outputs.has_keystore != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: saverly-release-unsigned.apk
-          path: release-artifacts/saverly-release-unsigned.apk
-          retention-days: 30
-
-      - name: Upload Unsigned Release AAB
-        if: steps.check_keystore.outputs.has_keystore != 'true'
-        uses: actions/upload-artifact@v4
-        with:
-          name: saverly-release-unsigned.aab
-          path: release-artifacts/saverly-release-unsigned.aab
+          name: saverly-release-signed.apk
+          path: release-artifacts/saverly-release-signed.apk
           retention-days: 30
