@@ -1,0 +1,243 @@
+name: Build APK Release SAVERLY
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-release:
+    name: Build Android APK & AAB Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: '**/package*.json'
+
+      - name: Setup JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then
+            npm ci --legacy-peer-deps
+          else
+            npm install --legacy-peer-deps
+          fi
+
+      - name: Build web SAVERLY
+        run: npm run build
+
+      - name: Prepare & sync Capacitor Android
+        run: |
+          if [ ! -d "android" ]; then
+            npm install --no-save --legacy-peer-deps @capacitor/core@^6.2.0 @capacitor/cli@^6.2.0 @capacitor/android@^6.2.0
+            npx cap add android
+          fi
+
+          node -e '
+            const fs = require("fs");
+            const path = require("path");
+
+            // 1. Inject Android permissions into AndroidManifest.xml
+            const manifestPath = "android/app/src/main/AndroidManifest.xml";
+            if (fs.existsSync(manifestPath)) {
+              let xml = fs.readFileSync(manifestPath, "utf8");
+              const perms = [
+                "<uses-permission android:name=\"android.permission.USE_BIOMETRIC\" />",
+                "<uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\" />",
+                "<uses-permission android:name=\"android.permission.READ_MEDIA_IMAGES\" />",
+                "<uses-permission android:name=\"android.permission.READ_MEDIA_VIDEO\" />",
+                "<uses-permission android:name=\"android.permission.READ_MEDIA_AUDIO\" />",
+                "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" android:maxSdkVersion=\"32\" />"
+              ];
+              const missing = perms.filter((tag) => {
+                const nameMatch = tag.match(/android:name="([^"]+)"/);
+                return nameMatch && !xml.includes(nameMatch[1]);
+              });
+              if (missing.length > 0) {
+                xml = xml.replace("<application", missing.join("\n    ") + "\n\n    <application");
+                fs.writeFileSync(manifestPath, xml, "utf8");
+              }
+            }
+
+            // 2. Copy SAVERLY launcher icons into Android mipmap directories
+            const src512 = fs.existsSync("public/pwa-512x512.png") ? "public/pwa-512x512.png" : null;
+            const src192 = fs.existsSync("public/pwa-192x192.png") ? "public/pwa-192x192.png" : src512;
+            const srcMask = fs.existsSync("public/pwa-maskable-512x512.png") ? "public/pwa-maskable-512x512.png" : src512;
+            const resDir = "android/app/src/main/res";
+            if (src192 && fs.existsSync(resDir)) {
+              for (const entry of fs.readdirSync(resDir)) {
+                if (entry.startsWith("mipmap-")) {
+                  const dir = path.join(resDir, entry);
+                  const chosen = (entry.includes("xxhdpi") || entry.includes("xxxhdpi")) && src512 ? src512 : src192;
+                  for (const target of ["ic_launcher.png", "ic_launcher_round.png"]) {
+                    const outPath = path.join(dir, target);
+                    if (fs.existsSync(outPath)) fs.copyFileSync(chosen, outPath);
+                  }
+                  const fgPath = path.join(dir, "ic_launcher_foreground.png");
+                  if (srcMask && fs.existsSync(fgPath)) fs.copyFileSync(srcMask, fgPath);
+                }
+              }
+            }
+
+            // 3. Configure release buildTypes & auto-increment versionCode/versionName
+            const gradlePath = "android/app/build.gradle";
+            if (fs.existsSync(gradlePath)) {
+              let gradle = fs.readFileSync(gradlePath, "utf8");
+              const runNum = Math.max(1, parseInt(process.env.GITHUB_RUN_NUMBER || "1", 10));
+              const refType = process.env.GITHUB_REF_TYPE || "";
+              const refName = process.env.GITHUB_REF_NAME || "";
+              const nextVersionName = (refType === "tag" && refName.startsWith("v"))
+                ? refName.slice(1)
+                : `1.0.${runNum}`;
+
+              gradle = gradle.replace(/versionCode\s+\d+/, `versionCode ${runNum}`);
+              gradle = gradle.replace(/versionName\s+"[^"]+"/, `versionName "${nextVersionName}"`);
+
+              const releaseBlock = `release {\n            minifyEnabled true\n            shrinkResources true\n            proguardFiles getDefaultProguardFile(\x27proguard-android-optimize.txt\x27), \x27proguard-rules.pro\x27\n        }`;
+              if (/(buildTypes\s*\{[\s\S]*?)release\s*\{[^}]*\}/.test(gradle)) {
+                gradle = gradle.replace(/(buildTypes\s*\{[\s\S]*?)release\s*\{[^}]*\}/, `$1${releaseBlock}`);
+              }
+              fs.writeFileSync(gradlePath, gradle, "utf8");
+            }
+
+            // 4. Keep Capacitor & Biometric classes safe during R8 minification
+            const proguardPath = "android/app/proguard-rules.pro";
+            const extraRules = [
+              "-keep class com.getcapacitor.** { *; }",
+              "-keep class com.saverly.** { *; }",
+              "-keepclassmembers class * { @com.getcapacitor.PluginMethod <methods>; }",
+              "-keep class ee.forgr.biometric.** { *; }"
+            ].join("\n");
+            const existingProguard = fs.existsSync(proguardPath)
+              ? fs.readFileSync(proguardPath, "utf8")
+              : "";
+            if (!existingProguard.includes("com.getcapacitor")) {
+              fs.writeFileSync(proguardPath, existingProguard + "\n" + extraRules + "\n", "utf8");
+            }
+          '
+
+          npx cap sync android
+
+      - name: Build APK Release
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease --stacktrace
+
+      - name: Build AAB Release
+        run: |
+          cd android
+          ./gradlew bundleRelease --stacktrace
+
+      - name: Check Keystore Secrets
+        id: check_keystore
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_STOREPASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$KS_ALIAS" ] && [ -n "$KS_STOREPASS" ] && [ -n "$KS_KEYPASS" ]; then
+            echo "has_keystore=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_keystore=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::BUAT KEYSTORE DULU DI SECRETS"
+            echo "BUAT KEYSTORE DULU DI SECRETS"
+          fi
+
+      - name: Sign Release APK
+        id: sign_apk
+        if: steps.check_keystore.outputs.has_keystore == 'true'
+        uses: r0adkll/sign-android-release@v1
+        with:
+          releaseDirectory: android/app/build/outputs/apk/release
+          signingKeyBase64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          alias: ${{ secrets.ANDROID_KEY_ALIAS }}
+          keyStorePassword: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          keyPassword: ${{ secrets.ANDROID_KEY_PASSWORD }}
+
+      - name: Prepare Release Artifacts (Signed)
+        if: steps.check_keystore.outputs.has_keystore == 'true'
+        env:
+          KS_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KS_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KS_STOREPASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KS_KEYPASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SIGNED_APK_PATH: ${{ steps.sign_apk.outputs.signedReleaseFile }}
+        run: |
+          mkdir -p release-artifacts
+          if [ -n "$SIGNED_APK_PATH" ] && [ -f "$SIGNED_APK_PATH" ]; then
+            cp "$SIGNED_APK_PATH" release-artifacts/saverly-release.apk
+          else
+            SIGNED_FOUND=$(find android/app/build/outputs/apk/release -maxdepth 1 -name "*signed*.apk" -o -name "app-release.apk" | head -n 1)
+            cp "$SIGNED_FOUND" release-artifacts/saverly-release.apk
+          fi
+
+          AAB_FILE=$(find android/app/build/outputs/bundle/release -maxdepth 1 -name "*.aab" | head -n 1)
+          echo "$KS_B64" | base64 --decode > /tmp/saverly-release.keystore
+          jarsigner -verbose -sigalg SHA256withRSA -digestalg SHA-256 \
+            -keystore /tmp/saverly-release.keystore \
+            -storepass "$KS_STOREPASS" \
+            -keypass "$KS_KEYPASS" \
+            "$AAB_FILE" "$KS_ALIAS"
+          rm -f /tmp/saverly-release.keystore
+          cp "$AAB_FILE" release-artifacts/saverly-release.aab
+
+      - name: Prepare Release Artifacts (Unsigned Fallback)
+        if: steps.check_keystore.outputs.has_keystore != 'true'
+        run: |
+          mkdir -p release-artifacts
+          echo "::warning::BUAT KEYSTORE DULU DI SECRETS"
+          echo "BUAT KEYSTORE DULU DI SECRETS"
+          UNSIGNED_APK=$(find android/app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
+          AAB_FILE=$(find android/app/build/outputs/bundle/release -maxdepth 1 -name "*.aab" | head -n 1)
+          cp "$UNSIGNED_APK" release-artifacts/saverly-release-unsigned.apk
+          cp "$AAB_FILE" release-artifacts/saverly-release-unsigned.aab
+
+      - name: Upload Signed Release APK
+        if: steps.check_keystore.outputs.has_keystore == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: saverly-release.apk
+          path: release-artifacts/saverly-release.apk
+          retention-days: 30
+
+      - name: Upload Signed Release AAB
+        if: steps.check_keystore.outputs.has_keystore == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: saverly-release.aab
+          path: release-artifacts/saverly-release.aab
+          retention-days: 30
+
+      - name: Upload Unsigned Release APK
+        if: steps.check_keystore.outputs.has_keystore != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: saverly-release-unsigned.apk
+          path: release-artifacts/saverly-release-unsigned.apk
+          retention-days: 30
+
+      - name: Upload Unsigned Release AAB
+        if: steps.check_keystore.outputs.has_keystore != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: saverly-release-unsigned.aab
+          path: release-artifacts/saverly-release-unsigned.aab
+          retention-days: 30

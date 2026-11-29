@@ -1,3 +1,4 @@
+# PENTING: User harus aktifkan manual di Settings > Actions > General > Workflow permissions = Read and write, dan Settings > Pages > Source = GitHub Actions. Workflow tidak bisa membuat Pages site sendiri.
 name: Deploy SAVERLY ke GitHub Pages
 
 on:
@@ -40,8 +41,6 @@ jobs:
 
       - name: Setup Pages
         uses: actions/configure-pages@v5
-        with:
-          enablement: true
 
       - name: Build project untuk GitHub Pages
         env:
