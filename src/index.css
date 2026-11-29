@@ -25,3 +25,23 @@
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }
+
+@keyframes loadingBar {
+  0% {
+    width: 0%;
+  }
+  100% {
+    width: 100%;
+  }
+}
+
+.animate-loading-bar {
+  animation: loadingBar 1.8s ease-in-out forwards;
+}
+
+.bg-grid-pattern {
+  background-color: #000000;
+  background-image: linear-gradient(to right, #111111 1px, transparent 1px),
+                    linear-gradient(to bottom, #111111 1px, transparent 1px);
+  background-size: 32px 32px;
+}

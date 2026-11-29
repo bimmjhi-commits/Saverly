@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import {
   BellRing,
+  FolderPlus,
   Highlighter,
   Lock,
   X,
@@ -177,6 +178,16 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
                 mediaFolderAccess: checked,
               }))
             }
+          />
+
+          <ActionCard
+            icon={<FolderPlus className="w-[19px] h-[19px]" />}
+            title="IZINKAN AKSES SEMUA FILE"
+            subtitle="MANAGE_EXTERNAL_STORAGE & scan folder .Statuses"
+            onClick={() => {
+              onUpdateSettings((prev) => ({ ...prev, mediaPermGranted: true }));
+              onShowToast('Akses semua file diizinkan (MANAGE_EXTERNAL_STORAGE).');
+            }}
           />
         </section>
 

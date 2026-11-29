@@ -5,12 +5,13 @@ import {
   Play,
   RefreshCw,
   Share2,
+  Video,
   X,
 } from 'lucide-react';
 import { LocalMediaItem } from '../types/saverly';
 import { downloadMediaItem, shareMediaItem } from '../utils/mediaStore';
 
-type MediaFilter = 'ALL' | 'PHOTO' | 'VIDEO';
+type StatusFilter = 'ALL' | 'PHOTO' | 'VIDEO';
 
 interface MediaGalleryScreenProps {
   title: string;
@@ -25,11 +26,32 @@ interface MediaGalleryScreenProps {
   onShowToast: (msg: string) => void;
 }
 
-const FILTER_TABS: { key: MediaFilter; label: string }[] = [
-  { key: 'ALL', label: 'Semua' },
-  { key: 'PHOTO', label: 'Foto' },
-  { key: 'VIDEO', label: 'Video' },
-];
+function formatIndonesianTimestamp(timestamp: number): string {
+  try {
+    const d = new Date(timestamp);
+    const day = d.getDate();
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'Mei',
+      'Jun',
+      'Jul',
+      'Ags',
+      'Sep',
+      'Okt',
+      'Nov',
+      'Des',
+    ];
+    const month = months[d.getMonth()] || '';
+    const hours = String(d.getHours()).padStart(2, '0');
+    const mins = String(d.getMinutes()).padStart(2, '0');
+    return `${day} ${month}, ${hours}:${mins}`;
+  } catch {
+    return '';
+  }
+}
 
 export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
   title,
@@ -43,9 +65,10 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
   onRefresh,
   onShowToast,
 }) => {
-  const [filter, setFilter] = useState<MediaFilter>('ALL');
+  const [filter, setFilter] = useState<StatusFilter>('ALL');
   const [selectedItem, setSelectedItem] = useState<LocalMediaItem | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const folderInputRef = useRef<HTMLInputElement>(null);
 
   const filtered = useMemo(() => {
     return items.filter((item) => {
@@ -59,8 +82,12 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
     fileInputRef.current?.click();
   };
 
+  const handleTriggerFolderPicker = () => {
+    folderInputRef.current?.click();
+  };
+
   return (
-    <div className="space-y-3">
+    <div className="space-y-3 min-h-[70vh]">
       <input
         ref={fileInputRef}
         type="file"
@@ -75,82 +102,213 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
         className="hidden"
       />
 
+      <input
+        ref={folderInputRef}
+        type="file"
+        {...({ webkitdirectory: '' } as React.HTMLAttributes<HTMLInputElement>)}
+        multiple
+        onChange={(e) => {
+          if (e.target.files && e.target.files.length > 0) {
+            onFilesSelected(e.target.files, true);
+            onShowToast('Folder .Statuses berhasil dipindai.');
+          }
+          e.target.value = '';
+        }}
+        className="hidden"
+      />
+
       {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-[22px] font-bold text-white">{title}</h1>
+      <div className="space-y-3">
+        <div className="flex items-center justify-between gap-4">
+          <div>
+            {isStatusTab && (
+              <p className="text-[10px] font-mono text-[#888888] tracking-[0.15em]">
+                STATUS WHATSAPP
+              </p>
+            )}
+            <h1 className="text-[22px] font-bold text-white">{title}</h1>
+          </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            type="button"
-            onClick={handleTriggerFilePicker}
-            className="h-[40px] px-3 rounded-[10px] bg-[#121212] border border-[#262626] flex items-center gap-2 text-xs font-semibold text-white hover:bg-[#181818] cursor-pointer whitespace-nowrap"
-          >
-            <FolderPlus className="w-4 h-4" />
-            <span>Pilih Media</span>
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {isStatusTab && (
+              <button
+                type="button"
+                onClick={handleTriggerFolderPicker}
+                className="h-[40px] px-3 rounded-xl bg-[#0A0A0A] border border-[#222222] flex items-center gap-2 text-xs font-semibold text-white hover:bg-[#181818] cursor-pointer whitespace-nowrap"
+              >
+                <FolderPlus className="w-4 h-4" />
+                <span>Pilih Folder .Statuses</span>
+              </button>
+            )}
 
-          <button
-            type="button"
-            onClick={onRefresh}
-            aria-label="Muat ulang"
-            title="Muat ulang"
-            className="w-[40px] h-[40px] rounded-[10px] bg-[#121212] border border-[#262626] flex items-center justify-center text-white hover:bg-[#181818] cursor-pointer shrink-0"
-          >
-            <RefreshCw className="w-[18px] h-[18px]" />
-          </button>
+            <button
+              type="button"
+              onClick={handleTriggerFilePicker}
+              className="h-[40px] px-3 rounded-xl bg-[#0A0A0A] border border-[#222222] flex items-center gap-2 text-xs font-semibold text-white hover:bg-[#181818] cursor-pointer whitespace-nowrap"
+            >
+              <FolderPlus className="w-4 h-4" />
+              <span>Pilih Media</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={onRefresh}
+              aria-label="Refresh"
+              title="Refresh"
+              className="w-[40px] h-[40px] rounded-full bg-[#0A0A0A] border border-[#222222] flex items-center justify-center text-[#888888] hover:text-white cursor-pointer shrink-0"
+            >
+              <RefreshCw className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* 2 Pill Tabs */}
+        <div className="flex items-center gap-2">
+          {(
+            [
+              ['ALL', 'Semua'],
+              ['PHOTO', 'Foto'],
+              ['VIDEO', 'Video'],
+            ] as const
+          ).map(([key, label]) => {
+            const active = filter === key;
+            return (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setFilter(key)}
+                className={`px-5 py-2 rounded-full text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                  active
+                    ? 'bg-white text-black font-bold'
+                    : 'bg-[#1A1A1A] text-[#888888] hover:text-white'
+                }`}
+              >
+                {label}
+              </button>
+            );
+          })}
         </div>
       </div>
 
-      {/* Filter Tabs */}
-      <div className="grid grid-cols-3 gap-2">
-        {FILTER_TABS.map((tab) => {
-          const active = filter === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setFilter(tab.key)}
-              className={`min-h-[40px] rounded-[10px] border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap px-2 ${
-                active
-                  ? 'bg-white text-black border-white'
-                  : 'bg-[#121212] text-[#888888] border-[#262626] hover:text-white'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Body states */}
-      {!mediaPermGranted ? (
-        <div className="rounded-2xl bg-[#121212] border border-[#262626] p-8 text-center flex flex-col items-center justify-center min-h-[280px]">
+      {/* Body States */}
+      {!mediaPermGranted && isStatusTab ? (
+        <div className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-8 text-center flex flex-col items-center justify-center min-h-[280px]">
           <p className="text-[15px] font-bold text-white">
-            Izin Media Diperlukan
+            Akses Penyimpanan Diperlukan
           </p>
           <p className="mt-1.5 text-xs text-[#888888] max-w-md leading-relaxed">
-            Pilih folder atau file foto & video WhatsApp agar SAVERLY dapat menampilkan status dan media secara lokal di browser Anda.
+            Berikan izin akses file / pilih folder .Statuses WhatsApp untuk memindai status secara lokal.
           </p>
-          <button
-            type="button"
-            onClick={handleTriggerFilePicker}
-            className="mt-4 h-11 px-5 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer whitespace-nowrap"
-          >
-            IZINKAN AKSES MEDIA
-          </button>
+          <div className="mt-4 flex flex-wrap gap-2 justify-center">
+            <button
+              type="button"
+              onClick={handleTriggerFolderPicker}
+              className="h-11 px-5 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer whitespace-nowrap"
+            >
+              PILIH FOLDER .STATUSES MANUAL
+            </button>
+          </div>
         </div>
       ) : !mediaFolderEnabled ? (
-        <div className="rounded-2xl bg-[#121212] border border-[#262626] p-8 text-center flex items-center justify-center min-h-[280px]">
+        <div className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-8 text-center flex items-center justify-center min-h-[280px]">
           <p className="text-[13px] text-[#888888]">
             Akses folder media sedang dimatikan di Pengaturan.
           </p>
         </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded-2xl bg-[#121212] border border-[#262626] p-8 text-center flex flex-col items-center justify-center min-h-[280px]">
-          <p className="text-[15px] font-semibold text-white">{emptyTitle}</p>
-          <p className="mt-1.5 text-xs text-[#888888] max-w-md leading-relaxed">
-            {emptySubtitle}
+        <div className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-8 text-center flex flex-col items-center justify-center min-h-[280px]">
+          <p className="text-[15px] font-semibold text-white">
+            {isStatusTab
+              ? 'Belum ada status yang dilihat. Buka WhatsApp dan tonton status sampai habis, lalu refresh di sini.'
+              : emptyTitle}
           </p>
+          <p className="mt-1.5 text-xs text-[#888888] max-w-md leading-relaxed">
+            {!isStatusTab && emptySubtitle}
+          </p>
+          <div className="mt-4 flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onRefresh}
+              className="h-10 px-4 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer whitespace-nowrap"
+            >
+              Refresh
+            </button>
+            {isStatusTab && (
+              <button
+                type="button"
+                onClick={handleTriggerFolderPicker}
+                className="h-10 px-4 rounded-xl bg-[#1A1A1A] border border-[#262626] text-white font-semibold text-xs hover:bg-[#222222] cursor-pointer whitespace-nowrap"
+              >
+                Pilih Folder .Statuses Manual
+              </button>
+            )}
+          </div>
+        </div>
+      ) : isStatusTab ? (
+        <div className="space-y-3">
+          {filtered.map((item) => {
+            const timeStr = formatIndonesianTimestamp(item.lastModifiedMs);
+            const initial = item.name ? item.name.charAt(0).toUpperCase() : 'S';
+
+            return (
+              <div
+                key={item.id}
+                onClick={() => setSelectedItem(item)}
+                className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-3 flex items-start gap-3 hover:border-[#333333] transition-colors cursor-pointer"
+              >
+                {/* Left: Avatar 52dp */}
+                <div className="w-[52px] h-[52px] rounded-full bg-[#1A1A1A] border border-[#262626] flex items-center justify-center text-white font-bold text-lg shrink-0 overflow-hidden relative">
+                  {item.isVideo ? (
+                    <>
+                      <video
+                        src={item.dataUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-full h-full object-cover"
+                      />
+                      <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
+                        <Play className="w-4 h-4 text-white fill-white" />
+                      </div>
+                    </>
+                  ) : item.dataUrl ? (
+                    <img
+                      src={item.dataUrl}
+                      alt={item.name}
+                      className="w-full h-full object-cover"
+                    />
+                  ) : (
+                    <span>{initial}</span>
+                  )}
+                </div>
+
+                {/* Middle: Content */}
+                <div className="flex-1 min-w-0 flex flex-col justify-center py-0.5 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[15px] font-bold text-white truncate">
+                      {item.name}
+                    </p>
+                    <span className="text-[11px] font-mono text-[#888888] shrink-0">
+                      {timeStr}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 text-xs text-white/80">
+                    {item.isVideo ? (
+                      <Video className="w-3.5 h-3.5 text-[#888888] shrink-0" />
+                    ) : null}
+                    <span className="truncate">
+                      {item.isVideo ? 'Status WhatsApp (Video)' : 'Status WhatsApp (Foto)'}
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] font-mono text-[#888888]">
+                    {Math.round(item.sizeBytes / 1024)} KB
+                  </p>
+                </div>
+              </div>
+            );
+          })}
         </div>
       ) : (
         <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-6 gap-2">

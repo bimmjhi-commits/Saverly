@@ -1,318 +1,222 @@
 import React, { useMemo, useState } from 'react';
-import {
-  Copy,
-  Pin,
-  Search,
-  Share2,
-  Trash2,
-} from 'lucide-react';
+import { Camera, Search, Trash2 } from 'lucide-react';
 import { SavedMessageEntity } from '../types/saverly';
-
-type MessageFilter = 'ALL' | 'DELETED' | 'PINNED';
 
 interface PesanScreenProps {
   messages: SavedMessageEntity[];
-  highlightedWords: string[];
-  onTogglePin: (id: number, pinned: boolean) => void;
   onDeleteMessage: (id: number) => void;
   onShowToast: (msg: string) => void;
 }
 
-const FILTER_TABS: { key: MessageFilter; label: string }[] = [
-  { key: 'ALL', label: 'Semua' },
-  { key: 'DELETED', label: 'Dihapus' },
-  { key: 'PINNED', label: 'Disematkan' },
-];
+interface ConversationItem {
+  sender: string;
+  lastMessage: string;
+  count: number;
+  timestamp: number;
+  isDeleted: boolean;
+  isMedia: boolean;
+  latestId: number;
+}
+
+function formatIndonesianTimestamp(timestamp: number): string {
+  try {
+    const d = new Date(timestamp);
+    const day = d.getDate();
+    const months = [
+      'Jan',
+      'Feb',
+      'Mar',
+      'Apr',
+      'Mei',
+      'Jun',
+      'Jul',
+      'Ags',
+      'Sep',
+      'Okt',
+      'Nov',
+      'Des',
+    ];
+    const month = months[d.getMonth()] || '';
+    const hours = String(d.getHours()).padStart(2, '0');
+    const mins = String(d.getMinutes()).padStart(2, '0');
+    return `${day} ${month}, ${hours}:${mins}`;
+  } catch {
+    return '';
+  }
+}
 
 export const PesanScreen: React.FC<PesanScreenProps> = ({
   messages,
-  highlightedWords,
-  onTogglePin,
   onDeleteMessage,
   onShowToast,
 }) => {
   const [query, setQuery] = useState('');
-  const [filter, setFilter] = useState<MessageFilter>('ALL');
+  const [tab, setTab] = useState<'ALL' | 'DELETED'>('ALL');
+
+  const conversations = useMemo(() => {
+    const map = new Map<string, SavedMessageEntity[]>();
+    for (const m of messages) {
+      const key = m.sender;
+      if (!map.has(key)) {
+        map.set(key, []);
+      }
+      map.get(key)!.push(m);
+    }
+
+    const list: ConversationItem[] = [];
+    for (const [sender, items] of map.entries()) {
+      const sorted = [...items].sort((a, b) => b.timestamp - a.timestamp);
+      const latest = sorted[0];
+      const isMedia = /foto|video|media|image|gambar/i.test(latest.text);
+      const hasDeleted = sorted.some((i) => i.isDeleted);
+
+      list.push({
+        sender,
+        lastMessage: latest.text,
+        count: sorted.length,
+        timestamp: latest.timestamp,
+        isDeleted: hasDeleted || latest.isDeleted,
+        isMedia,
+        latestId: latest.id,
+      });
+    }
+
+    return list.sort((a, b) => b.timestamp - a.timestamp);
+  }, [messages]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return messages.filter((msg) => {
-      const matchesFilter =
-        filter === 'ALL'
-          ? true
-          : filter === 'DELETED'
-            ? msg.isDeleted
-            : msg.isPinned;
+    return conversations.filter((c) => {
+      const matchesTab = tab === 'ALL' ? true : c.isDeleted;
       const matchesQuery =
         q === '' ||
-        msg.sender.toLowerCase().includes(q) ||
-        msg.conversationTitle.toLowerCase().includes(q) ||
-        msg.text.toLowerCase().includes(q);
-      return matchesFilter && matchesQuery;
+        c.sender.toLowerCase().includes(q) ||
+        c.lastMessage.toLowerCase().includes(q);
+      return matchesTab && matchesQuery;
     });
-  }, [messages, query, filter]);
-
-  const handleExportTxt = () => {
-    const pad = (n: number) => String(n).padStart(2, '0');
-    const lines = [
-      'SAVERLY - Ekspor Pesan Tersimpan',
-      `Total: ${filtered.length} pesan`,
-      '====================================',
-    ];
-    for (const m of filtered) {
-      const d = new Date(m.timestamp);
-      const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(
-        d.getDate()
-      )} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-      const flag = m.isDeleted ? ' [DIHAPUS]' : '';
-      lines.push(`[${stamp}] ${m.sender}${flag}: ${m.text}`);
-    }
-    const blob = new Blob([lines.join('\n')], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `SAVERLY-pesan-${Date.now()}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-    onShowToast('File ekspor .txt diunduh');
-  };
+  }, [conversations, tab, query]);
 
   return (
-    <div className="space-y-3">
-      {/* Header */}
-      <div className="flex items-center justify-between gap-4">
-        <h1 className="text-[22px] font-bold text-white">Pesan</h1>
-        {messages.length > 0 && (
-          <button
-            type="button"
-            onClick={handleExportTxt}
-            aria-label="Ekspor pesan"
-            title="Ekspor pesan (.txt)"
-            className="w-[40px] h-[40px] rounded-[10px] bg-[#121212] border border-[#262626] flex items-center justify-center text-white hover:bg-[#181818] cursor-pointer shrink-0"
-          >
-            <Share2 className="w-[18px] h-[18px]" />
-          </button>
-        )}
-      </div>
-
-      {/* Search */}
-      <div className="relative">
-        <Search className="w-4 h-4 text-[#888888] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-        <input
-          type="text"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Cari pengirim atau isi pesan..."
-          className="w-full h-12 pl-10 pr-4 rounded-[14px] bg-[#121212] border border-[#262626] text-sm text-white placeholder:text-[#888888] focus:outline-none focus:border-white transition-colors"
-        />
-      </div>
-
-      {/* Filter Tabs */}
-      <div className="grid grid-cols-3 gap-2">
-        {FILTER_TABS.map((tab) => {
-          const active = filter === tab.key;
-          return (
-            <button
-              key={tab.key}
-              type="button"
-              onClick={() => setFilter(tab.key)}
-              className={`min-h-[40px] rounded-[10px] border text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap px-2 ${
-                active
-                  ? 'bg-white text-black border-white'
-                  : 'bg-[#121212] text-[#888888] border-[#262626] hover:text-white'
-              }`}
-            >
-              {tab.label}
-            </button>
-          );
-        })}
-      </div>
-
-      {/* Content */}
-      {filtered.length === 0 ? (
-        <div className="rounded-2xl bg-[#121212] border border-[#262626] p-8 text-center flex flex-col items-center justify-center min-h-[280px]">
-          <p className="text-[15px] font-semibold text-white">
-            Belum ada pesan tersimpan
-          </p>
-          <p className="mt-1.5 text-xs text-[#888888] max-w-md leading-relaxed">
-            Pesan WhatsApp yang ditangkap atau diimpor melalui menu Akses Notifikasi WhatsApp di Beranda akan otomatis tersimpan di penyimpanan lokal perangkat secara offline.
-          </p>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
-          {filtered.map((msg) => (
-            <MessageRowCard
-              key={msg.id}
-              msg={msg}
-              highlightedWords={highlightedWords}
-              onCopy={async () => {
-                try {
-                  await navigator.clipboard.writeText(msg.text);
-                  onShowToast('Pesan disalin ke clipboard');
-                } catch {
-                  onShowToast('Gagal menyalin pesan');
-                }
-              }}
-              onTogglePin={() => onTogglePin(msg.id, !msg.isPinned)}
-              onDelete={() => onDeleteMessage(msg.id)}
-            />
-          ))}
-        </div>
-      )}
-    </div>
-  );
-};
-
-interface MessageRowCardProps {
-  msg: SavedMessageEntity;
-  highlightedWords: string[];
-  onCopy: () => void;
-  onTogglePin: () => void;
-  onDelete: () => void;
-}
-
-const MessageRowCard: React.FC<MessageRowCardProps> = ({
-  msg,
-  highlightedWords,
-  onCopy,
-  onTogglePin,
-  onDelete,
-}) => {
-  const timeStr = useMemo(() => {
-    const d = new Date(msg.timestamp);
-    return d.toLocaleString('id-ID', {
-      day: '2-digit',
-      month: 'short',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-  }, [msg.timestamp]);
-
-  const sourceLabel =
-    msg.packageName === 'com.whatsapp.w4b' ? 'WA Business' : 'WhatsApp';
-
-  return (
-    <div
-      className={`rounded-[14px] bg-[#121212] border p-3.5 flex flex-col justify-between gap-2 ${
-        msg.isDeleted ? 'border-[#EF4444]/50' : 'border-[#262626]'
-      }`}
-    >
-      <div className="space-y-2">
-        <div className="flex items-start justify-between gap-2">
-          <div className="min-w-0">
-            <p className="text-sm font-bold text-white truncate">
-              {msg.sender}
-              {msg.isGroup && msg.conversationTitle !== msg.sender
-                ? ` · ${msg.conversationTitle}`
-                : ''}
+    <div className="space-y-3 min-h-[70vh]">
+      {/* Header & Search */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <div>
+            <p className="text-[10px] font-mono text-[#888888] tracking-[0.15em]">
+              PESAN MASUK
             </p>
-            <p className="text-[10px] font-mono text-[#888888] tabular-nums">
-              {sourceLabel} · {timeStr}
-            </p>
+            <h1 className="text-[22px] font-bold text-white">Pesan</h1>
           </div>
-
-          {msg.isDeleted && (
-            <span className="text-[10px] font-mono font-bold text-[#EF4444] tracking-wider shrink-0">
-              DIHAPUS
-            </span>
+          {filtered.length > 0 && (
+            <button
+              type="button"
+              onClick={() => {
+                for (const c of filtered) {
+                  onDeleteMessage(c.latestId);
+                }
+                onShowToast('Pesan dibersihkan');
+              }}
+              aria-label="Hapus pesan"
+              title="Hapus pesan"
+              className="w-10 h-10 rounded-full bg-[#0A0A0A] border border-[#222222] flex items-center justify-center text-[#888888] hover:text-white cursor-pointer shrink-0"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
           )}
         </div>
 
-        <HighlightedMessageText text={msg.text} keywords={highlightedWords} />
-      </div>
+        {/* Search Bar */}
+        <div className="relative">
+          <Search className="w-4 h-4 text-[#888888] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Cari pesan atau nama..."
+            className="w-full h-11 pl-10 pr-4 rounded-xl bg-[#0A0A0A] border border-[#222222] text-sm text-white placeholder:text-[#888888] focus:outline-none focus:border-white transition-colors"
+          />
+        </div>
 
-      <div className="flex items-center justify-end gap-1 pt-1">
-        <button
-          type="button"
-          onClick={onCopy}
-          aria-label="Salin"
-          title="Salin pesan"
-          className="w-9 h-9 rounded-lg flex items-center justify-center text-[#888888] hover:text-white hover:bg-[#181818] cursor-pointer"
-        >
-          <Copy className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={onTogglePin}
-          aria-label="Sematkan"
-          title={msg.isPinned ? 'Lepas sematan' : 'Sematkan pesan'}
-          className={`w-9 h-9 rounded-lg flex items-center justify-center hover:bg-[#181818] cursor-pointer ${
-            msg.isPinned ? 'text-[#FF6B00]' : 'text-[#888888] hover:text-white'
-          }`}
-        >
-          <Pin className="w-4 h-4" />
-        </button>
-        <button
-          type="button"
-          onClick={onDelete}
-          aria-label="Hapus"
-          title="Hapus pesan"
-          className="w-9 h-9 rounded-lg flex items-center justify-center text-[#EF4444] hover:bg-[#EF4444]/10 cursor-pointer"
-        >
-          <Trash2 className="w-4 h-4" />
-        </button>
-      </div>
-    </div>
-  );
-};
-
-const HighlightedMessageText: React.FC<{
-  text: string;
-  keywords: string[];
-}> = ({ text, keywords }) => {
-  const activeKeywords = keywords.filter((k) => k.trim().length > 0);
-  if (activeKeywords.length === 0) {
-    return (
-      <p className="text-[13px] text-white leading-[19px] whitespace-pre-wrap break-words">
-        {text}
-      </p>
-    );
-  }
-
-  const segments: { str: string; highlight: boolean }[] = [];
-  const lower = text.toLowerCase();
-  let idx = 0;
-
-  while (idx < text.length) {
-    let bestStart = -1;
-    let bestLen = 0;
-    for (const kw of activeKeywords) {
-      const found = lower.indexOf(kw.toLowerCase(), idx);
-      if (found !== -1 && (bestStart === -1 || found < bestStart)) {
-        bestStart = found;
-        bestLen = kw.length;
-      }
-    }
-    if (bestStart === -1) {
-      segments.push({ str: text.slice(idx), highlight: false });
-      break;
-    }
-    if (bestStart > idx) {
-      segments.push({ str: text.slice(idx, bestStart), highlight: false });
-    }
-    segments.push({
-      str: text.slice(bestStart, bestStart + bestLen),
-      highlight: true,
-    });
-    idx = bestStart + bestLen;
-  }
-
-  return (
-    <p className="text-[13px] text-white leading-[19px] whitespace-pre-wrap break-words">
-      {segments.map((seg, i) =>
-        seg.highlight ? (
-          <mark
-            key={i}
-            className="bg-[#FF6B00]/20 text-[#FF6B00] font-bold px-0.5 rounded"
+        {/* 2 Pill Tabs */}
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setTab('ALL')}
+            className={`px-5 py-2 rounded-full text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+              tab === 'ALL'
+                ? 'bg-white text-black font-bold'
+                : 'bg-[#1A1A1A] text-[#888888] hover:text-white'
+            }`}
           >
-            {seg.str}
-          </mark>
-        ) : (
-          <React.Fragment key={i}>{seg.str}</React.Fragment>
-        )
+            Semua
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('DELETED')}
+            className={`px-5 py-2 rounded-full text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+              tab === 'DELETED'
+                ? 'bg-white text-black font-bold'
+                : 'bg-[#1A1A1A] text-[#888888] hover:text-white'
+            }`}
+          >
+            Dihapus
+          </button>
+        </div>
+      </div>
+
+      {/* List Pesan */}
+      {filtered.length === 0 ? (
+        <div className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-12 text-center flex flex-col items-center justify-center">
+          <p className="text-[15px] font-semibold text-white">Belum ada pesan</p>
+          <p className="mt-1 text-xs text-[#888888]">
+            Pesan masuk dari NotificationListenerService atau impor chat akan muncul di sini.
+          </p>
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {filtered.map((item) => {
+            const initial = item.sender ? item.sender.charAt(0).toUpperCase() : '?';
+            const timeStr = formatIndonesianTimestamp(item.timestamp);
+
+            return (
+              <div
+                key={item.sender}
+                className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-3 flex items-start gap-3 hover:border-[#333333] transition-colors"
+              >
+                {/* Left: Avatar 52dp */}
+                <div className="w-[52px] h-[52px] rounded-full bg-[#1A1A1A] border border-[#262626] flex items-center justify-center text-white font-bold text-lg shrink-0 overflow-hidden">
+                  <span>{initial}</span>
+                </div>
+
+                {/* Middle: Content */}
+                <div className="flex-1 min-w-0 flex flex-col justify-center py-0.5 space-y-0.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="text-[15px] font-bold text-white truncate">
+                      {item.sender}
+                    </p>
+                    <span className="text-[11px] font-mono text-[#888888] shrink-0">
+                      {timeStr}
+                    </span>
+                  </div>
+
+                  <div className="flex items-center gap-1.5">
+                    {item.isMedia && (
+                      <Camera className="w-3.5 h-3.5 text-[#888888] shrink-0" />
+                    )}
+                    <p className="text-[13px] text-white/80 truncate">
+                      {item.lastMessage}
+                    </p>
+                  </div>
+
+                  <p className="text-xs text-[#888888] tabular-nums">
+                    {item.count} pesan
+                  </p>
+                </div>
+              </div>
+            );
+          })}
+        </div>
       )}
-    </p>
+    </div>
   );
 };

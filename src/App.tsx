@@ -69,6 +69,7 @@ export function App() {
   const [isLocked, setIsLocked] = useState<boolean>(() =>
     hasLockConfigured(loadSettings())
   );
+  const [showLoading, setShowLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<MainTab>('BERANDA');
   const [showSettings, setShowSettings] = useState(false);
   const [showCaptureModal, setShowCaptureModal] = useState(false);
@@ -239,12 +240,42 @@ export function App() {
 
   const lockConfigured = hasLockConfigured(settings);
 
+  const handleUnlocked = () => {
+    setShowLoading(true);
+    setTimeout(() => {
+      setIsLocked(false);
+      setShowLoading(false);
+    }, 1800);
+  };
+
+  if (showLoading) {
+    return (
+      <div className="min-h-screen w-full bg-[#000000] flex flex-col items-center justify-between p-8">
+        <div />
+        <div className="flex flex-col items-center text-center">
+          <h1 className="text-[36px] font-bold text-white tracking-[2px]">
+            SAVERLY
+          </h1>
+          <p className="mt-1 text-[11px] font-mono text-[#888888] tracking-[3px]">
+            ANDROID NATIVE EDITION
+          </p>
+          <div className="mt-8 w-[160px] h-[2px] bg-[#222222] rounded-full overflow-hidden">
+            <div className="h-full bg-white animate-loading-bar" />
+          </div>
+        </div>
+        <div className="text-xs font-mono text-[#888888]">
+          Memverifikasi...
+        </div>
+      </div>
+    );
+  }
+
   if (isLocked && lockConfigured) {
     return (
       <LockScreen
         settings={settings}
         onVerifySecret={verifyAppLockSecret}
-        onUnlocked={() => setIsLocked(false)}
+        onUnlocked={handleUnlocked}
       />
     );
   }
@@ -289,7 +320,7 @@ export function App() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-white flex flex-col md:flex-row">
+    <div className="min-h-screen bg-grid-pattern text-white flex flex-col md:flex-row">
       <input
         ref={mediaPickerRef}
         type="file"
@@ -399,16 +430,6 @@ export function App() {
           {activeTab === 'PESAN' && (
             <PesanScreen
               messages={filteredMessages}
-              highlightedWords={settings.highlightedWords}
-              onTogglePin={(id, pinned) => {
-                setMessages((prev) =>
-                  persistMessages(
-                    prev.map((m) =>
-                      m.id === id ? { ...m, isPinned: pinned } : m
-                    )
-                  )
-                );
-              }}
               onDeleteMessage={(id) => {
                 setMessages((prev) =>
                   persistMessages(prev.filter((m) => m.id !== id))
