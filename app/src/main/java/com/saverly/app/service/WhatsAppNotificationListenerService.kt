@@ -126,6 +126,8 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
                     notificationKey = sbn.key ?: ""
                 )
             )
+            val avatarKey = if (isGroup && normalizedConversation.isNotBlank()) normalizedConversation else normalizedSender
+            saveLargeIconIfPresent(notification, avatarKey)
             logDao.insert(
                 ActivityLogEntity(
                     dateKey = dateKey,
@@ -192,6 +194,30 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
         runCatching {
             NotificationManagerCompat.from(applicationContext)
                 .notify((System.currentTimeMillis() % 100000).toInt(), notif)
+        }
+    }
+
+    private fun saveLargeIconIfPresent(notification: Notification, conversationKey: String) {
+        runCatching {
+            val largeIcon = notification.getLargeIcon() ?: return
+            val drawable = largeIcon.loadDrawable(applicationContext) ?: return
+            val width = drawable.intrinsicWidth.takeIf { it > 0 } ?: 128
+            val height = drawable.intrinsicHeight.takeIf { it > 0 } ?: 128
+            val bitmap = android.graphics.Bitmap.createBitmap(
+                width,
+                height,
+                android.graphics.Bitmap.Config.ARGB_8888
+            )
+            val canvas = android.graphics.Canvas(bitmap)
+            drawable.setBounds(0, 0, canvas.width, canvas.height)
+            drawable.draw(canvas)
+
+            val dir = java.io.File(applicationContext.filesDir, "avatars").apply { mkdirs() }
+            val safeName = conversationKey.trim().lowercase(Locale.ROOT).hashCode().toString()
+            val outFile = java.io.File(dir, "$safeName.png")
+            java.io.FileOutputStream(outFile).use { out ->
+                bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 90, out)
+            }
         }
     }
 

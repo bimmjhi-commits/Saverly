@@ -8,14 +8,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ChatBubbleOutline
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -32,9 +42,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
@@ -48,8 +62,8 @@ import com.saverly.app.ui.screens.LockScreen
 import com.saverly.app.ui.screens.MediaGalleryScreen
 import com.saverly.app.ui.screens.PengaturanScreen
 import com.saverly.app.ui.screens.PesanScreen
-import com.saverly.app.ui.theme.AccentOrange
 import com.saverly.app.ui.theme.BgBlack
+import com.saverly.app.ui.theme.CardBorder
 import com.saverly.app.ui.theme.CardDark
 import com.saverly.app.ui.theme.SaverlyTheme
 import com.saverly.app.ui.theme.TextMuted
@@ -63,8 +77,11 @@ private enum class MainTab(val label: String, val icon: ImageVector) {
     BERANDA("Beranda", Icons.Default.Home),
     STATUS("Status", Icons.Default.Visibility),
     PESAN("Pesan", Icons.Default.ChatBubbleOutline),
-    MEDIA("Media", Icons.Default.Folder)
+    MEDIA("Media", Icons.Default.Folder),
+    DEVELOPER("Developer", Icons.Default.Code)
 }
+
+private val ActiveNavPill = Color(0xFF2A2A2A)
 
 class MainActivity : FragmentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -232,13 +249,19 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
                                 contentDescription = tab.label
                             )
                         },
-                        label = { Text(tab.label, fontSize = 11.sp) },
+                        label = {
+                            Text(
+                                text = tab.label,
+                                fontSize = 10.sp,
+                                maxLines = 1
+                            )
+                        },
                         colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = AccentOrange,
+                            selectedIconColor = Color.White,
                             selectedTextColor = Color.White,
                             unselectedIconColor = TextMuted,
                             unselectedTextColor = TextMuted,
-                            indicatorColor = BgBlack
+                            indicatorColor = ActiveNavPill
                         )
                     )
                 }
@@ -334,7 +357,90 @@ private fun SaverlyAppRoot(activity: FragmentActivity) {
                         onShowToast = { msg -> Toast.makeText(context, msg, Toast.LENGTH_SHORT).show() }
                     )
                 }
+
+                MainTab.DEVELOPER -> {
+                    DeveloperInfoScreen(
+                        notifListenerEnabled = notifListenerEnabled,
+                        savedCount = savedCount,
+                        deletedCount = deletedCount,
+                        onOpenSettings = { showSettings = true }
+                    )
+                }
             }
+        }
+    }
+}
+
+@Composable
+private fun DeveloperInfoScreen(
+    notifListenerEnabled: Boolean,
+    savedCount: Int,
+    deletedCount: Int,
+    onOpenSettings: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(BgBlack)
+            .padding(horizontal = 16.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Text(
+            text = "Developer",
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(CardDark)
+                .border(1.dp, CardBorder, RoundedCornerShape(16.dp))
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "SAVERLY v${BuildConfig.VERSION_NAME} (${BuildConfig.VERSION_CODE})",
+                fontSize = 14.sp,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+            Text(
+                text = "Package: ${BuildConfig.APPLICATION_ID}",
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = TextMuted
+            )
+            Text(
+                text = "NotificationListenerService: ${if (notifListenerEnabled) "Aktif" else "Nonaktif"}",
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = TextMuted
+            )
+            Text(
+                text = "Room DB: $savedCount tersimpan, $deletedCount terhapus",
+                fontSize = 12.sp,
+                fontFamily = FontFamily.Monospace,
+                color = TextMuted
+            )
+        }
+
+        Spacer(modifier = Modifier.height(4.dp))
+
+        Button(
+            onClick = onOpenSettings,
+            colors = ButtonDefaults.buttonColors(
+                containerColor = Color.White,
+                contentColor = Color.Black
+            ),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(46.dp)
+        ) {
+            Text("BUKA PENGATURAN", fontWeight = FontWeight.Bold, fontSize = 12.sp)
         }
     }
 }

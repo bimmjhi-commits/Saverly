@@ -1,6 +1,2 @@
+# Keep Room entities & Compose entry points
 -keep class com.saverly.app.data.** { *; }
--keep class * extends androidx.room.RoomDatabase
--dontwarn androidx.room.**
--dontwarn kotlinx.coroutines.**
--keepclassmembers class * extends com.saverly.app.service.WhatsAppNotificationListenerService { *; }
--keepclassmembers class * extends com.saverly.app.service.SaverlyForegroundService { *; }

@@ -11,7 +11,8 @@ import androidx.core.content.ContextCompat
 
 object PermissionHelper {
     fun isNotificationListenerEnabled(context: Context): Boolean {
-        return NotificationManagerCompat.getEnabledListenerPackages(context)
+        return NotificationManagerCompat
+            .getEnabledListenerPackages(context)
             .contains(context.packageName)
     }
 
@@ -23,11 +24,14 @@ object PermissionHelper {
     }
 
     fun isPostNotificationsGranted(context: Context): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
-        return ContextCompat.checkSelfPermission(
-            context,
-            Manifest.permission.POST_NOTIFICATIONS
-        ) == PackageManager.PERMISSION_GRANTED
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
     }
 
     fun requiredMediaPermissions(): Array<String> {
@@ -42,8 +46,11 @@ object PermissionHelper {
     }
 
     fun isMediaPermissionGranted(context: Context): Boolean {
-        return requiredMediaPermissions().all { perm ->
-            ContextCompat.checkSelfPermission(context, perm) == PackageManager.PERMISSION_GRANTED
+        return requiredMediaPermissions().all { permission ->
+            ContextCompat.checkSelfPermission(
+                context,
+                permission
+            ) == PackageManager.PERMISSION_GRANTED
         }
     }
 }
