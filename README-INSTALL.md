@@ -1,48 +1,27 @@
-# Panduan Install & Build Otomatis SAVERLY lewat GitHub Actions
+# SAVERLY — Android Native Kotlin (`com.saverly.app`)
 
-Panduan ini berisi langkah setup GitHub Actions, GitHub Pages, serta build **APK Release (`saverly-release.apk`)** dan **AAB Release (`saverly-release.aab`)**.
-
----
-
-## 1. Buat & Upload Repository `SAVERLY` di GitHub
-
-```bash
-git init
-git branch -M main
-git add .
-git commit -m "Upload project SAVERLY"
-git remote add origin https://github.com/USERNAME_KAMU/SAVERLY.git
-git push -u origin main
-```
+SAVERLY dibangun 100% menggunakan **Android Native Kotlin + Jetpack Compose + Room Database + `NotificationListenerService`** (tanpa WebView, tanpa browser API, tanpa data dummy).
 
 ---
 
-## 2. Aktifkan Izin GitHub Actions & GitHub Pages (Wajib Manual)
-
-1. Buka repository `SAVERLY` di GitHub -> **Settings**.
-2. Klik **Actions** -> **General**:
-   - **Actions permissions**: pilih **Allow all actions and reusable workflows** -> **Save**.
-   - **Workflow permissions**: pilih **Read and write permissions** -> **Save**.
-3. Klik **Pages** di menu kiri:
-   - **Build and deployment -> Source**: ubah menjadi **GitHub Actions**.
+## Fitur Utama Native Android
+- **Tangkap Pesan Real-Time Offline**: Menggunakan `WhatsAppNotificationListenerService` (`BIND_NOTIFICATION_LISTENER_SERVICE`) untuk membaca notifikasi WhatsApp & WhatsApp Business dan menyimpannya langsung ke **Room Database** lokal.
+- **Deteksi Pesan Terhapus**: Menandai pesan sebelumnya sebagai **DIHAPUS** secara otomatis saat pengirim menghapus pesan.
+- **Status & Media WhatsApp Asli**: Membaca media perangkat melalui `MediaStore` dan folder `.Statuses` dengan izin Android (`READ_MEDIA_IMAGES`, `READ_MEDIA_VIDEO`, `READ_EXTERNAL_STORAGE`), lengkap dengan fitur simpan ke Galeri & bagikan.
+- **Keamanan & Biometrik**: Kunci aplikasi dengan PIN 4/6 digit, Password (hash SHA-256), dan Sidik Jari asli (`BiometricPrompt`).
+- **Layanan Latar Belakang**: `SaverlyForegroundService` (`FOREGROUND_SERVICE_DATA_SYNC`) menjaga pemantauan notifikasi tetap stabil.
 
 ---
 
-## 3. Setup Keystore untuk APK & AAB Release
-
-Ikuti panduan lengkap di file **`KEYSTORE-GUIDE.md`** untuk membuat `saverly-release.keystore` dan mengisi 4 GitHub Secrets:
-- `ANDROID_KEYSTORE_BASE64`
-- `ANDROID_KEY_ALIAS` (`saverly`)
-- `ANDROID_KEYSTORE_PASSWORD`
-- `ANDROID_KEY_PASSWORD`
+## Cara Build APK Release (`saverly-release-signed.apk`)
+1. Push repository ini ke GitHub (`main`).
+2. *(Opsional namun disarankan untuk update berkelanjutan)* Isi 4 Secrets keystore release sesuai **`KEYSTORE-GUIDE.md`**. Jika Secrets belum diisi, workflow otomatis membuat keystore RSA-2048 dan menandatangani APK agar tetap langsung bisa di-install.
+3. Buka tab **Actions** -> pilih **Build APK Release SAVERLY** -> klik **Run workflow** (atau push tag `v*`).
+4. Download artifact **`saverly-release-signed.apk`**, ekstrak file `.zip`-nya, lalu install langsung di HP Android.
 
 ---
 
-## 4. Cara Build & Download APK / AAB Release
+## Catatan Tentang Google Play Protect (Sideload APK)
+APK ini **100% Release Signed** (ditandatangani dengan keystore RSA-2048, dioptimasi dengan ProGuard/R8, bukan APK debug, dan tidak mengandung script berbahaya).
 
-1. Buka tab **Actions** di GitHub.
-2. Pilih **Build APK Release SAVERLY**.
-3. Klik **Run workflow** (atau push tag versi baru misalnya `git tag v1.0.0 && git push origin v1.0.0`).
-4. Setelah selesai, buka run terbaru dan download di bagian **Artifacts**:
-   - **`saverly-release.apk`** -> Install langsung di HP Android.
-   - **`saverly-release.aab`** -> Upload ke Google Play Store.
+Namun saat meng-install file APK langsung di luar Google Play Store (*sideloading*), Google Play Protect di HP Android secara normal dapat menampilkan dialog konfirmasi *"Aplikasi tidak dikenal"* atau *"Pindai aplikasi"* karena aplikasi tersebut belum didistribusikan melalui listing Play Store. Anda cukup memilih **Tetap install / Pindai** untuk melanjutkan pemasangan dengan aman.
