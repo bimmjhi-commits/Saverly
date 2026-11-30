@@ -7,6 +7,8 @@ import android.content.Intent;
 import android.content.UriPermission;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
@@ -23,6 +25,7 @@ import androidx.core.content.FileProvider;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -566,5 +569,213 @@ public class SaverlyMediaHelper {
         Intent chooser = Intent.createChooser(shareIntent, title);
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         context.startActivity(chooser);
+    }
+
+    public static synchronized int autoSaveNewWhatsAppStatuses(Context context) {
+        if (context == null) return 0;
+        SaverlyNativeStore store = SaverlyNativeStore.getInstance(context);
+        if (!store.isAutoStatusViewEnabled()) return 0;
+
+        String mediaType = store.getAutoSvMediaType(); // PHOTO | VIDEO | BOTH
+        String folderMode = store.getAutoSvFolderMode(); // DEFAULT | CUSTOM
+        String customTreeUriStr = store.getAutoSvCustomFolderUri();
+        String quality = store.getAutoSvQuality(); // ORIGINAL | COMPRESSED
+
+        JSONArray statuses = scanWhatsAppStatuses(context);
+        if (statuses == null || statuses.length() == 0) return 0;
+
+        int savedCount = 0;
+        for (int i = 0; i < statuses.length(); i++) {
+            JSONObject item = statuses.optJSONObject(i);
+            if (item == null) continue;
+            boolean isVideo = item.optBoolean("isVideo", false);
+            if ("PHOTO".equals(mediaType) && isVideo) continue;
+            if ("VIDEO".equals(mediaType) && !isVideo) continue;
+
+            String name = item.optString("name", "");
+            long lastModified = item.optLong("lastModifiedMs", 0L);
+            String sourcePath = item.optString("filePath", "");
+            String mimeType = item.optString("mimeType", isVideo ? "video/mp4" : "image/jpeg");
+            if (name.isEmpty() || sourcePath.isEmpty()) continue;
+
+            String sourceId = name + "_" + lastModified;
+            if (store.hasAutoSavedSourceId(sourceId)) continue;
+
+            try {
+                String outFileName = "AUTOSV_" + name;
+                String savedPath = null;
+                long savedSize = 0L;
+
+                byte[] compressedBytes = null;
+                if (!isVideo && "COMPRESSED".equals(quality)) {
+                    compressedBytes = compressImageToJpegBytes(context, sourcePath);
+                }
+
+                if ("CUSTOM".equals(folderMode) && customTreeUriStr != null && !customTreeUriStr.isEmpty()) {
+                    Uri treeUri = Uri.parse(customTreeUriStr);
+                    String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
+                    Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
+                    Uri createdUri = DocumentsContract.createDocument(
+                        context.getContentResolver(),
+                        parentDocUri,
+                        compressedBytes != null ? "image/jpeg" : mimeType,
+                        compressedBytes != null ? replaceExtWithJpg(outFileName) : outFileName
+                    );
+                    if (createdUri != null) {
+                        try (OutputStream out = context.getContentResolver().openOutputStream(createdUri)) {
+                            if (out != null) {
+                                if (compressedBytes != null) {
+                                    out.write(compressedBytes);
+                                    savedSize = compressedBytes.length;
+                                } else {
+                                    savedSize = copySourceToStream(context, sourcePath, out);
+                                }
+                                out.flush();
+                            }
+                        }
+                        savedPath = createdUri.toString();
+                    }
+                }
+
+                if (savedPath == null) {
+                    File baseDir = Environment.getExternalStoragePublicDirectory(
+                        isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
+                    );
+                    File targetDir = new File(baseDir, "Saverly/AutoSV");
+                    if (!targetDir.exists() && !targetDir.mkdirs()) {
+                        File fallbackBase = context.getExternalFilesDir(
+                            isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
+                        );
+                        targetDir = new File(fallbackBase != null ? fallbackBase : context.getFilesDir(), "Saverly/AutoSV");
+                        if (!targetDir.exists()) targetDir.mkdirs();
+                    }
+                    String finalName = compressedBytes != null ? replaceExtWithJpg(outFileName) : outFileName;
+                    File dst = new File(targetDir, finalName);
+                    try (OutputStream out = new FileOutputStream(dst)) {
+                        if (compressedBytes != null) {
+                            out.write(compressedBytes);
+                            savedSize = compressedBytes.length;
+                        } else {
+                            savedSize = copySourceToStream(context, sourcePath, out);
+                        }
+                        out.flush();
+                    }
+                    MediaScannerConnection.scanFile(context, new String[]{dst.getAbsolutePath()}, null, null);
+                    savedPath = dst.getAbsolutePath();
+                }
+
+                String creatorName = deriveStatusCreatorLabel(sourcePath);
+                long savedNow = System.currentTimeMillis();
+                String id = "asv_" + Math.abs(sourceId.hashCode()) + "_" + savedNow;
+                store.recordAutoSavedStatus(
+                    id,
+                    sourceId,
+                    outFileName,
+                    creatorName,
+                    isVideo,
+                    compressedBytes != null ? "image/jpeg" : mimeType,
+                    savedPath,
+                    quality,
+                    savedSize,
+                    savedNow
+                );
+                savedCount++;
+            } catch (Exception ignored) {
+            }
+        }
+        return savedCount;
+    }
+
+    private static String deriveStatusCreatorLabel(String sourcePath) {
+        if (sourcePath == null) return "Status WhatsApp";
+        String lower = sourcePath.toLowerCase(Locale.ROOT);
+        if (lower.contains("w4b") || lower.contains("business")) {
+            return "Kontak WA Business";
+        }
+        if (lower.contains("gbwhatsapp")) {
+            return "Kontak GBWhatsApp";
+        }
+        return "Kontak WhatsApp";
+    }
+
+    private static String replaceExtWithJpg(String name) {
+        int dot = name.lastIndexOf('.');
+        if (dot > 0) return name.substring(0, dot) + ".jpg";
+        return name + ".jpg";
+    }
+
+    private static byte[] compressImageToJpegBytes(Context context, String sourcePath) {
+        InputStream in = null;
+        try {
+            boolean isContentUri = sourcePath.startsWith("content://");
+            in = isContentUri
+                ? context.getContentResolver().openInputStream(Uri.parse(sourcePath))
+                : new FileInputStream(new File(sourcePath));
+            if (in == null) return null;
+            Bitmap bmp = BitmapFactory.decodeStream(in);
+            if (bmp == null) return null;
+
+            int maxEdge = 1280;
+            int w = bmp.getWidth();
+            int h = bmp.getHeight();
+            Bitmap scaled = bmp;
+            if (w > maxEdge || h > maxEdge) {
+                float ratio = Math.min((float) maxEdge / w, (float) maxEdge / h);
+                scaled = Bitmap.createScaledBitmap(
+                    bmp,
+                    Math.max(1, Math.round(w * ratio)),
+                    Math.max(1, Math.round(h * ratio)),
+                    true
+                );
+            }
+            ByteArrayOutputStream baos = new ByteArrayOutputStream();
+            scaled.compress(Bitmap.CompressFormat.JPEG, 72, baos);
+            if (scaled != bmp) scaled.recycle();
+            bmp.recycle();
+            return baos.toByteArray();
+        } catch (Exception ignored) {
+            return null;
+        } finally {
+            try {
+                if (in != null) in.close();
+            } catch (Exception ignored) {
+            }
+        }
+    }
+
+    private static long copySourceToStream(Context context, String sourcePath, OutputStream out) throws Exception {
+        boolean isContentUri = sourcePath.startsWith("content://");
+        InputStream in = isContentUri
+            ? context.getContentResolver().openInputStream(Uri.parse(sourcePath))
+            : new FileInputStream(new File(sourcePath));
+        if (in == null) throw new IllegalStateException("Gagal membuka sumber status.");
+        long total = 0L;
+        try {
+            byte[] buf = new byte[8192];
+            int len;
+            while ((len = in.read(buf)) > 0) {
+                out.write(buf, 0, len);
+                total += len;
+            }
+        } finally {
+            in.close();
+        }
+        return total;
+    }
+
+    public static void deleteSavedStatusFile(Context context, String savedPath) {
+        if (savedPath == null || savedPath.trim().isEmpty()) return;
+        try {
+            if (savedPath.startsWith("content://")) {
+                DocumentsContract.deleteDocument(context.getContentResolver(), Uri.parse(savedPath));
+            } else {
+                File f = new File(savedPath);
+                if (f.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    f.delete();
+                }
+            }
+        } catch (Exception ignored) {
+        }
     }
 }

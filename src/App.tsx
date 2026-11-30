@@ -8,6 +8,8 @@ import {
 } from 'lucide-react';
 import {
   ActivityLogEntity,
+  AutoResponseHistoryItem,
+  AutoSavedStatusRecord,
   LocalMediaItem,
   LockMethod,
   MainTab,
@@ -18,13 +20,19 @@ import {
 import {
   DEFAULT_SETTINGS,
   clearAppLock,
+  clearAutoResponseCooldownsAndHistory,
+  clearAutoSavedStatusesStorage,
   hasLockConfigured,
+  loadAutoResponseHistory,
+  loadAutoSavedStatuses,
   loadSettings,
+  persistAutoSavedStatuses,
   saveSettings,
   setAppLockSecret,
   verifyAppLockSecret,
 } from './data/settingsRepository';
 import {
+  formatDateKey,
   loadActivityLogs,
   loadMessages,
   persistActivityLogs,
@@ -45,8 +53,11 @@ import {
 import {
   clearNativeAllLogs,
   clearNativeAllMessages,
+  clearNativeAutoResponseHistory,
   clearNativeConversations,
   deleteNativeThread,
+  fetchNativeAutoResponseHistory,
+  fetchNativeAutoSavedStatuses,
   fetchNativeMessages,
   getNativePermissionsStatus,
   isNativeAndroid,
@@ -84,6 +95,43 @@ const NAV_TABS: {
   { id: 'MEDIA', label: 'Media', Icon: Folder },
 ];
 
+async function compressDataUrlForAutoSv(dataUrl: string): Promise<{
+  dataUrl: string;
+  sizeBytes: number;
+}> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const maxEdge = 1280;
+        let w = img.naturalWidth || 720;
+        let h = img.naturalHeight || 720;
+        if (w > maxEdge || h > maxEdge) {
+          const ratio = Math.min(maxEdge / w, maxEdge / h);
+          w = Math.max(1, Math.round(w * ratio));
+          h = Math.max(1, Math.round(h * ratio));
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          resolve({ dataUrl, sizeBytes: dataUrl.length });
+          return;
+        }
+        ctx.drawImage(img, 0, 0, w, h);
+        const compressed = canvas.toDataURL('image/jpeg', 0.72);
+        const approxBytes = Math.round((compressed.length * 3) / 4);
+        resolve({ dataUrl: compressed, sizeBytes: approxBytes });
+      } catch {
+        resolve({ dataUrl, sizeBytes: dataUrl.length });
+      }
+    };
+    img.onerror = () => resolve({ dataUrl, sizeBytes: dataUrl.length });
+    img.src = dataUrl;
+  });
+}
+
 export function App() {
   const [settings, setSettings] = useState<SaverlySettingsState>(() =>
     loadSettings()
@@ -94,6 +142,12 @@ export function App() {
   const [activityLogs, setActivityLogs] = useState<ActivityLogEntity[]>(() =>
     loadActivityLogs()
   );
+  const [autoSavedStatuses, setAutoSavedStatuses] = useState<
+    AutoSavedStatusRecord[]
+  >(() => loadAutoSavedStatuses());
+  const [autoResponseHistory, setAutoResponseHistory] = useState<
+    AutoResponseHistoryItem[]
+  >(() => loadAutoResponseHistory());
   const [mediaItems, setMediaItems] = useState<LocalMediaItem[]>([]);
 
   const [isLocked, setIsLocked] = useState<boolean>(() =>
@@ -161,12 +215,29 @@ export function App() {
     setMediaItems(loaded);
   }, [settings.mediaFolderAccess]);
 
+  const handleSyncAutoSavedStatuses = useCallback(
+    (items: AutoSavedStatusRecord[]) => {
+      setAutoSavedStatuses(persistAutoSavedStatuses(items));
+    },
+    []
+  );
+
+  const handleSyncAutoResponseHistory = useCallback(
+    (items: AutoResponseHistoryItem[]) => {
+      setAutoResponseHistory(items);
+    },
+    []
+  );
+
   const syncFromNativeAndroid = useCallback(async () => {
     if (!isNativeAndroid()) return;
-    const [permStatus, nativeData] = await Promise.all([
-      getNativePermissionsStatus(),
-      fetchNativeMessages(),
-    ]);
+    const [permStatus, nativeData, nativeAutoSaved, nativeAutoReplies] =
+      await Promise.all([
+        getNativePermissionsStatus(),
+        fetchNativeMessages(),
+        fetchNativeAutoSavedStatuses(),
+        fetchNativeAutoResponseHistory(),
+      ]);
     if (permStatus) {
       updateSettings((prev) => {
         if (
@@ -188,6 +259,12 @@ export function App() {
     if (nativeData) {
       setMessages(persistMessages(nativeData.messages));
       setActivityLogs(persistActivityLogs(nativeData.logs));
+    }
+    if (nativeAutoSaved) {
+      setAutoSavedStatuses(persistAutoSavedStatuses(nativeAutoSaved));
+    }
+    if (nativeAutoReplies) {
+      setAutoResponseHistory(nativeAutoReplies);
     }
     await refreshMedia();
   }, [refreshMedia, updateSettings]);
@@ -311,9 +388,14 @@ export function App() {
     }
     setMessages(persistMessages(result.messages));
     setActivityLogs(persistActivityLogs(result.logs));
+    if (result.autoReplySent) {
+      setAutoResponseHistory((prev) => [result.autoReplySent!, ...prev].slice(0, 200));
+    }
     if (result.alert) {
       triggerWebNotification(result.alert.title, result.alert.body);
       showToast(`${result.alert.title}: ${result.alert.body}`);
+    } else if (result.autoReplySent) {
+      showToast(`Auto Response terkirim ke ${result.autoReplySent.recipient}.`);
     } else if (result.status === 'marked_deleted') {
       showToast('Pesan sebelumnya ditandai sebagai DIHAPUS.');
     } else {
@@ -365,6 +447,83 @@ export function App() {
     [mediaItems]
   );
 
+  const runAutoSvWebPass = useCallback(async (): Promise<number> => {
+    if (!settings.autoStatusViewEnabled || statusItems.length === 0) {
+      return 0;
+    }
+    const existingSourceIds = new Set(autoSavedStatuses.map((s) => s.sourceId));
+    const candidates = statusItems.filter((item) => {
+      if (existingSourceIds.has(item.id)) return false;
+      if (settings.autoSvMediaType === 'PHOTO' && item.isVideo) return false;
+      if (settings.autoSvMediaType === 'VIDEO' && !item.isVideo) return false;
+      return true;
+    });
+
+    if (candidates.length === 0) return 0;
+
+    const newRecords: AutoSavedStatusRecord[] = [];
+    const newLogs: ActivityLogEntity[] = [];
+    let nextLogId =
+      activityLogs.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+
+    for (const item of candidates) {
+      let storedUrl = item.dataUrl;
+      let storedSize = item.sizeBytes;
+      if (!item.isVideo && settings.autoSvQuality === 'COMPRESSED' && item.dataUrl) {
+        const compressed = await compressDataUrlForAutoSv(item.dataUrl);
+        storedUrl = compressed.dataUrl;
+        storedSize = compressed.sizeBytes;
+      }
+      const now = Date.now();
+      newRecords.push({
+        id: `autosv_${item.id}_${now}`,
+        sourceId: item.id,
+        fileName: item.name,
+        creatorName: 'Status WhatsApp',
+        isVideo: item.isVideo,
+        mimeType: item.mimeType,
+        savedPath:
+          settings.autoSvFolderMode === 'CUSTOM' && settings.autoSvCustomFolderLabel
+            ? `${settings.autoSvCustomFolderLabel}/${item.name}`
+            : `Saverly/AutoSV/${item.name}`,
+        dataUrl: storedUrl,
+        quality: settings.autoSvQuality,
+        sizeBytes: storedSize,
+        savedAtMs: now,
+      });
+      newLogs.push({
+        id: nextLogId++,
+        dateKey: formatDateKey(now),
+        actionType: 'auto_status',
+        detail: `Auto SV menyimpan ${item.name}`,
+        timestamp: now,
+      });
+    }
+
+    if (newRecords.length > 0) {
+      setAutoSavedStatuses((prev) =>
+        persistAutoSavedStatuses([...newRecords, ...prev])
+      );
+      setActivityLogs((prev) => persistActivityLogs([...newLogs, ...prev]));
+    }
+    return newRecords.length;
+  }, [
+    activityLogs,
+    autoSavedStatuses,
+    settings.autoStatusViewEnabled,
+    settings.autoSvCustomFolderLabel,
+    settings.autoSvFolderMode,
+    settings.autoSvMediaType,
+    settings.autoSvQuality,
+    statusItems,
+  ]);
+
+  useEffect(() => {
+    if (isNativeAndroid()) return;
+    if (!settings.autoStatusViewEnabled || statusItems.length === 0) return;
+    void runAutoSvWebPass();
+  }, [runAutoSvWebPass, settings.autoStatusViewEnabled, statusItems.length]);
+
   const lockConfigured = hasLockConfigured(settings);
 
   const handleUnlocked = () => {
@@ -402,14 +561,19 @@ export function App() {
       await Promise.all([
         clearNativeAllMessages(),
         clearNativeAllLogs(),
+        clearNativeAutoResponseHistory(),
         syncNativeSettings(DEFAULT_SETTINGS),
       ]);
     }
     clearAppLock();
+    clearAutoSavedStatusesStorage();
+    clearAutoResponseCooldownsAndHistory();
     saveSettings(DEFAULT_SETTINGS);
     setSettings(DEFAULT_SETTINGS);
     setMessages(persistMessages([]));
     setActivityLogs(persistActivityLogs([]));
+    setAutoSavedStatuses([]);
+    setAutoResponseHistory([]);
     await clearAllLocalMedia();
     setMediaItems([]);
     setIsLocked(false);
@@ -463,6 +627,8 @@ export function App() {
           settings={settings}
           hasLockConfigured={lockConfigured}
           initialDialog={openAppLockOnSettings ? 'APP_LOCK' : 'NONE'}
+          autoSavedStatuses={autoSavedStatuses}
+          autoResponseHistory={autoResponseHistory}
           onClose={() => {
             setOpenAppLockOnSettings(false);
             setShowSettings(false);
@@ -501,6 +667,29 @@ export function App() {
             }
             setActivityLogs(persistActivityLogs([]));
           }}
+          onSyncAutoSavedStatuses={handleSyncAutoSavedStatuses}
+          onRunAutoSvWeb={runAutoSvWebPass}
+          onDeleteAutoSavedStatus={async (id) => {
+            const next = autoSavedStatuses.filter((item) => item.id !== id);
+            setAutoSavedStatuses(persistAutoSavedStatuses(next));
+          }}
+          onSyncAutoResponseHistory={handleSyncAutoResponseHistory}
+          onClearAutoResponseHistory={() => {
+            clearAutoResponseCooldownsAndHistory();
+            setAutoResponseHistory([]);
+          }}
+          onSimulateAutoResponse={(sender, text) =>
+            handleSubmitNotification({
+              rawTitle: sender,
+              rawText: text,
+              packageName:
+                settings.sourcePackage === 'com.whatsapp.w4b'
+                  ? 'com.whatsapp.w4b'
+                  : 'com.whatsapp',
+              conversationTitle: sender,
+              isGroupExtra: false,
+            })
+          }
           onShowToast={showToast}
         />
         <ToastBanner text={toast} />

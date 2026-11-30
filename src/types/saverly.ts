@@ -4,6 +4,13 @@ export type LockMethod = 'NONE' | 'PIN4' | 'PIN6' | 'PASSWORD';
 
 export type MainTab = 'BERANDA' | 'STATUS' | 'PESAN' | 'MEDIA';
 
+export type AutoSvMediaType = 'PHOTO' | 'VIDEO' | 'BOTH';
+export type AutoSvFolderMode = 'DEFAULT' | 'CUSTOM';
+export type AutoSvQuality = 'ORIGINAL' | 'COMPRESSED';
+
+export type AutoResponseTarget = 'ALL' | 'CONTACTS_ONLY' | 'SPECIFIC_NUMBERS';
+export type AutoResponseCooldownMinutes = 10 | 30 | 60;
+
 export interface SavedMessageEntity {
   id: number;
   sender: string;
@@ -40,11 +47,35 @@ export interface LocalMediaItem {
   lastModifiedMs: number;
 }
 
+export interface AutoSavedStatusRecord {
+  id: string;
+  sourceId: string;
+  fileName: string;
+  creatorName: string;
+  isVideo: boolean;
+  mimeType: string;
+  savedPath: string;
+  dataUrl: string;
+  quality: AutoSvQuality;
+  sizeBytes: number;
+  savedAtMs: number;
+}
+
 export interface AutoResponseRule {
   id: string;
   trigger: string;
   reply: string;
   active: boolean;
+}
+
+export interface AutoResponseHistoryItem {
+  id: string;
+  recipient: string;
+  incomingText: string;
+  replyText: string;
+  matchedKeyword?: string;
+  packageName: 'com.whatsapp' | 'com.whatsapp.w4b';
+  timestamp: number;
 }
 
 export interface SaverlySettingsState {
@@ -59,9 +90,24 @@ export interface SaverlySettingsState {
   keywordNotifications: string[];
   keywordVibrationEnabled: boolean;
   stickerSavingEnabled: boolean;
+
   autoStatusViewEnabled: boolean;
+  autoSvMediaType: AutoSvMediaType;
+  autoSvFolderMode: AutoSvFolderMode;
+  autoSvCustomFolderLabel: string;
+  autoSvQuality: AutoSvQuality;
+
   autoResponseEnabled: boolean;
+  autoResponseDefaultReply: string;
+  autoResponseTarget: AutoResponseTarget;
+  autoResponseSpecificNumbers: string[];
+  autoResponseScheduleEnabled: boolean;
+  autoResponseStartTime: string;
+  autoResponseEndTime: string;
+  autoResponseDays: number[]; // 1 (Sen) .. 7 (Min)
+  autoResponseCooldownMinutes: AutoResponseCooldownMinutes;
   autoResponseRules: AutoResponseRule[];
+
   lockMethod: LockMethod;
   biometricEnabled: boolean;
   biometricAutoPrompt: boolean;

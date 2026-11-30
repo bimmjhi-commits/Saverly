@@ -1,12 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import {
   BellRing,
+  ChevronRight,
+  Eye,
   FolderPlus,
   Highlighter,
   Lock,
+  MessageSquareReply,
   X,
 } from 'lucide-react';
-import { LockMethod, SaverlySettingsState } from '../types/saverly';
+import {
+  AutoResponseHistoryItem,
+  AutoSavedStatusRecord,
+  LockMethod,
+  SaverlySettingsState,
+} from '../types/saverly';
 import {
   enrollBiometricCredential,
   getBiometricAvailabilityDetail,
@@ -16,6 +24,8 @@ import {
   requestNativeAllFilesAccess,
 } from '../services/nativeBridge';
 import { PinDotsNumpad } from './PinDotsNumpad';
+import { AutoSvDetailPage } from './AutoSvDetailPage';
+import { AutoResponseDetailPage } from './AutoResponseDetailPage';
 
 type SettingsDialogType =
   | 'NONE'
@@ -25,10 +35,14 @@ type SettingsDialogType =
   | 'DELETE_MESSAGES'
   | 'DELETE_LOGS';
 
+type SettingsSubPage = 'MAIN' | 'AUTO_SV' | 'AUTO_RESPONSE';
+
 interface PengaturanScreenProps {
   settings: SaverlySettingsState;
   hasLockConfigured: boolean;
   initialDialog?: SettingsDialogType;
+  autoSavedStatuses: AutoSavedStatusRecord[];
+  autoResponseHistory: AutoResponseHistoryItem[];
   onClose: () => void;
   onUpdateSettings: (
     updater: (prev: SaverlySettingsState) => SaverlySettingsState
@@ -38,6 +52,12 @@ interface PengaturanScreenProps {
   onClearLock: () => void;
   onDeleteAllMessages: () => void;
   onDeleteAllLogs: () => void;
+  onSyncAutoSavedStatuses: (items: AutoSavedStatusRecord[]) => void;
+  onRunAutoSvWeb: () => Promise<number>;
+  onDeleteAutoSavedStatus: (id: string) => Promise<void>;
+  onSyncAutoResponseHistory: (items: AutoResponseHistoryItem[]) => void;
+  onClearAutoResponseHistory: () => void;
+  onSimulateAutoResponse?: (sender: string, text: string) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -45,6 +65,8 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
   settings,
   hasLockConfigured,
   initialDialog = 'NONE',
+  autoSavedStatuses,
+  autoResponseHistory,
   onClose,
   onUpdateSettings,
   onToggleForegroundService,
@@ -52,10 +74,66 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
   onClearLock,
   onDeleteAllMessages,
   onDeleteAllLogs,
+  onSyncAutoSavedStatuses,
+  onRunAutoSvWeb,
+  onDeleteAutoSavedStatus,
+  onSyncAutoResponseHistory,
+  onClearAutoResponseHistory,
+  onSimulateAutoResponse,
   onShowToast,
 }) => {
+  const [subPage, setSubPage] = useState<SettingsSubPage>('MAIN');
   const [activeDialog, setActiveDialog] = useState<SettingsDialogType>(initialDialog);
   const [deleteConfirmStep, setDeleteConfirmStep] = useState<1 | 2>(1);
+
+  if (subPage === 'AUTO_SV') {
+    return (
+      <AutoSvDetailPage
+        settings={settings}
+        savedStatuses={autoSavedStatuses}
+        onBack={() => setSubPage('MAIN')}
+        onUpdateSettings={onUpdateSettings}
+        onSyncSavedStatuses={onSyncAutoSavedStatuses}
+        onRunAutoSvWeb={onRunAutoSvWeb}
+        onDeleteSavedStatus={onDeleteAutoSavedStatus}
+        onShowToast={onShowToast}
+      />
+    );
+  }
+
+  if (subPage === 'AUTO_RESPONSE') {
+    return (
+      <AutoResponseDetailPage
+        settings={settings}
+        history={autoResponseHistory}
+        onBack={() => setSubPage('MAIN')}
+        onUpdateSettings={onUpdateSettings}
+        onSyncHistory={onSyncAutoResponseHistory}
+        onClearHistory={onClearAutoResponseHistory}
+        onSimulateIncomingMessage={onSimulateAutoResponse}
+        onShowToast={onShowToast}
+      />
+    );
+  }
+
+  const autoSvTypeLabel =
+    settings.autoSvMediaType === 'PHOTO'
+      ? 'Foto saja'
+      : settings.autoSvMediaType === 'VIDEO'
+        ? 'Video saja'
+        : 'Foto & Video';
+
+  const autoSvSummary = `Auto SV: ${
+    settings.autoStatusViewEnabled ? 'ON' : 'OFF'
+  } - ${autoSvTypeLabel}`;
+
+  const activeAutoReplyCount = settings.autoResponseRules.filter(
+    (r) => r.active && r.trigger.trim().length > 0
+  ).length;
+
+  const autoResponseSummary = `Auto Response: ${
+    settings.autoResponseEnabled ? 'ON' : 'OFF'
+  } - ${activeAutoReplyCount} kata kunci aktif`;
 
   return (
     <div className="min-h-screen w-full bg-[#0A0A0A] text-white">
@@ -194,15 +272,12 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
             }
           />
 
-          <ToggleCard
+          <ActionCard
+            icon={<Eye className="w-[19px] h-[19px]" />}
             title="Auto SV (Auto View & Save Status)"
-            checked={settings.autoStatusViewEnabled}
-            onChange={(checked) =>
-              onUpdateSettings((prev) => ({
-                ...prev,
-                autoStatusViewEnabled: checked,
-              }))
-            }
+            subtitle={autoSvSummary}
+            showChevron
+            onClick={() => setSubPage('AUTO_SV')}
           />
 
           <ToggleCard
@@ -216,15 +291,12 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
             }
           />
 
-          <ToggleCard
+          <ActionCard
+            icon={<MessageSquareReply className="w-[19px] h-[19px]" />}
             title="Auto Response (Balasan Otomatis)"
-            checked={settings.autoResponseEnabled}
-            onChange={(checked) =>
-              onUpdateSettings((prev) => ({
-                ...prev,
-                autoResponseEnabled: checked,
-              }))
-            }
+            subtitle={autoResponseSummary}
+            showChevron
+            onClick={() => setSubPage('AUTO_RESPONSE')}
           />
 
           <ActionCard
@@ -261,9 +333,36 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
           />
         </section>
 
-        <p className="pt-2 pb-6 text-[10px] font-mono text-[#888888]">
-          SAVERLY v2.0.1 · Offline Local Storage
-        </p>
+        {/* TENTANG & PREVIEW ICON */}
+        <section className="space-y-2.5 pt-1 pb-6">
+          <SectionTitle text="TENTANG" />
+          <div className="rounded-[16px] bg-[#121212] border border-[#262626] p-4 flex items-center justify-between gap-4">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <img
+                src="/icon.png"
+                alt="Ikon Aplikasi SAVERLY"
+                className="w-14 h-14 rounded-[14px] border border-[#262626] bg-black object-cover shrink-0"
+              />
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-white tracking-wide">
+                  SAVERLY
+                </p>
+                <p className="text-[11px] font-mono text-[#888888]">
+                  Versi 2.5.0 · Penyimpanan Lokal Offline
+                </p>
+                <p className="text-[11px] text-[#AAAAAA] mt-0.5">
+                  Preview Icon Aplikasi (Kotak &amp; Bulat)
+                </p>
+              </div>
+            </div>
+
+            <img
+              src="/icon.png"
+              alt="Ikon Bulat SAVERLY"
+              className="w-12 h-12 rounded-full border border-[#262626] bg-black object-cover shrink-0"
+            />
+          </div>
+        </section>
       </div>
 
       {/* Dialogs */}
@@ -458,18 +557,22 @@ const ActionCard: React.FC<{
   icon: React.ReactNode;
   title: string;
   subtitle: string;
+  showChevron?: boolean;
   onClick: () => void;
-}> = ({ icon, title, subtitle, onClick }) => (
+}> = ({ icon, title, subtitle, showChevron, onClick }) => (
   <button
     type="button"
     onClick={onClick}
-    className="w-full text-left rounded-[14px] bg-[#121212] border border-[#262626] hover:border-[#3A3A3A] p-3.5 flex items-center gap-3 cursor-pointer min-h-[60px]"
+    className="w-full text-left rounded-[14px] bg-[#121212] border border-[#262626] hover:border-[#3A3A3A] p-3.5 flex items-center justify-between gap-3 cursor-pointer min-h-[60px]"
   >
-    <span className="text-white shrink-0">{icon}</span>
-    <div className="min-w-0">
-      <p className="text-[13px] font-bold text-white">{title}</p>
-      <p className="text-[11px] text-[#888888]">{subtitle}</p>
+    <div className="flex items-center gap-3 min-w-0">
+      <span className="text-white shrink-0">{icon}</span>
+      <div className="min-w-0">
+        <p className="text-[13px] font-bold text-white">{title}</p>
+        <p className="text-[11px] text-[#888888] truncate">{subtitle}</p>
+      </div>
     </div>
+    {showChevron && <ChevronRight className="w-4 h-4 text-[#888888] shrink-0" />}
   </button>
 );
 

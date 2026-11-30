@@ -1,6 +1,8 @@
 import { Capacitor, PluginListenerHandle, registerPlugin } from '@capacitor/core';
 import {
   ActivityLogEntity,
+  AutoResponseHistoryItem,
+  AutoSavedStatusRecord,
   LocalMediaItem,
   SavedMessageEntity,
   SaverlySettingsState,
@@ -38,6 +40,19 @@ interface NativeMediaRawItem {
   lastModifiedMs: number;
 }
 
+interface NativeAutoSavedRawItem {
+  id: string;
+  sourceId: string;
+  fileName: string;
+  creatorName: string;
+  isVideo: boolean;
+  mimeType: string;
+  savedPath: string;
+  quality: 'ORIGINAL' | 'COMPRESSED';
+  sizeBytes: number;
+  savedAtMs: number;
+}
+
 interface SaverlyNativePlugin {
   getPermissionsStatus(): Promise<NativePermissionsStatus>;
   openNotificationAccessSettings(): Promise<NativePermissionsStatus>;
@@ -46,6 +61,12 @@ interface SaverlyNativePlugin {
   requestPostNotificationsPermission(): Promise<NativePermissionsStatus>;
   requestContactsPermission(): Promise<NativePermissionsStatus>;
   requestSafStatusesFolder(): Promise<NativePermissionsStatus>;
+  requestSafAutoSvFolder(): Promise<{ granted: boolean; folderLabel: string }>;
+  runAutoSvNow(): Promise<{ savedCount: number; items: NativeAutoSavedRawItem[] }>;
+  getAutoSavedStatuses(): Promise<{ items: NativeAutoSavedRawItem[] }>;
+  deleteAutoSavedStatus(options: { id: string }): Promise<void>;
+  getAutoResponseHistory(): Promise<{ items: AutoResponseHistoryItem[] }>;
+  clearAutoResponseHistory(): Promise<void>;
   checkBiometricSupport(): Promise<{
     available: boolean;
     status: 'AVAILABLE' | 'NONE_ENROLLED' | 'UNSUPPORTED';
@@ -113,6 +134,22 @@ function mapRawMediaItems(rawItems: NativeMediaRawItem[]): LocalMediaItem[] {
   }));
 }
 
+function mapRawAutoSavedItems(rawItems: NativeAutoSavedRawItem[]): AutoSavedStatusRecord[] {
+  return (rawItems || []).map((item) => ({
+    id: item.id,
+    sourceId: item.sourceId,
+    fileName: item.fileName,
+    creatorName: item.creatorName,
+    isVideo: Boolean(item.isVideo),
+    mimeType: item.mimeType,
+    savedPath: item.savedPath,
+    dataUrl: Capacitor.convertFileSrc(item.savedPath),
+    quality: item.quality === 'COMPRESSED' ? 'COMPRESSED' : 'ORIGINAL',
+    sizeBytes: Number(item.sizeBytes || 0),
+    savedAtMs: Number(item.savedAtMs || Date.now()),
+  }));
+}
+
 export async function getNativePermissionsStatus(): Promise<NativePermissionsStatus | null> {
   if (!isNativeAndroid()) return null;
   try {
@@ -173,6 +210,72 @@ export async function requestNativeSafStatusesFolder(): Promise<NativePermission
     return await SaverlyNative.requestSafStatusesFolder();
   } catch {
     return null;
+  }
+}
+
+export async function requestNativeAutoSvCustomFolder(): Promise<{
+  granted: boolean;
+  folderLabel: string;
+} | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await SaverlyNative.requestSafAutoSvFolder();
+  } catch {
+    return null;
+  }
+}
+
+export async function runNativeAutoSvNow(): Promise<{
+  savedCount: number;
+  items: AutoSavedStatusRecord[];
+} | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    const res = await SaverlyNative.runAutoSvNow();
+    return {
+      savedCount: res.savedCount || 0,
+      items: mapRawAutoSavedItems(res.items || []),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function fetchNativeAutoSavedStatuses(): Promise<AutoSavedStatusRecord[] | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    const res = await SaverlyNative.getAutoSavedStatuses();
+    return mapRawAutoSavedItems(res.items || []);
+  } catch {
+    return [];
+  }
+}
+
+export async function deleteNativeAutoSavedStatus(id: string): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await SaverlyNative.deleteAutoSavedStatus({ id });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function fetchNativeAutoResponseHistory(): Promise<AutoResponseHistoryItem[] | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    const res = await SaverlyNative.getAutoResponseHistory();
+    return res.items || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function clearNativeAutoResponseHistory(): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await SaverlyNative.clearAutoResponseHistory();
+  } catch {
+    // Ignore
   }
 }
 

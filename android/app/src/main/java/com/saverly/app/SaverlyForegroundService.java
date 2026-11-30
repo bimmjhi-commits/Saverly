@@ -12,10 +12,15 @@ import android.os.IBinder;
 
 import androidx.core.app.NotificationCompat;
 
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+
 public class SaverlyForegroundService extends Service {
 
     private static final String CHANNEL_ID = "saverly_foreground_sync";
     private static final int NOTIF_ID = 1042;
+    private ScheduledExecutorService autoSvScheduler;
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
@@ -44,7 +49,27 @@ public class SaverlyForegroundService extends Service {
             startForeground(NOTIF_ID, notif);
         }
 
+        startAutoSvBackgroundWatcher();
         return START_STICKY;
+    }
+
+    private void startAutoSvBackgroundWatcher() {
+        if (autoSvScheduler != null && !autoSvScheduler.isShutdown()) {
+            return;
+        }
+        autoSvScheduler = Executors.newSingleThreadScheduledExecutor();
+        autoSvScheduler.scheduleAtFixedRate(() -> {
+            try {
+                SaverlyNativeStore store = SaverlyNativeStore.getInstance(getApplicationContext());
+                if (store.isAutoStatusViewEnabled()) {
+                    int saved = SaverlyMediaHelper.autoSaveNewWhatsAppStatuses(getApplicationContext());
+                    if (saved > 0) {
+                        SaverlyPlugin.emitNotificationUpdate();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }, 5, 25, TimeUnit.SECONDS);
     }
 
     private void createChannel() {
@@ -59,6 +84,15 @@ public class SaverlyForegroundService extends Service {
                 nm.createNotificationChannel(channel);
             }
         }
+    }
+
+    @Override
+    public void onDestroy() {
+        if (autoSvScheduler != null) {
+            autoSvScheduler.shutdownNow();
+            autoSvScheduler = null;
+        }
+        super.onDestroy();
     }
 
     @Override

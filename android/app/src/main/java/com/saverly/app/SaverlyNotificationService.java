@@ -38,6 +38,8 @@ import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public class SaverlyNotificationService extends NotificationListenerService {
 
@@ -45,6 +47,8 @@ public class SaverlyNotificationService extends NotificationListenerService {
     private static final Set<String> TARGET_PACKAGES = new HashSet<>(
         Arrays.asList("com.whatsapp", "com.whatsapp.w4b", "com.gbwhatsapp")
     );
+    private static final ExecutorService AUTO_SV_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static volatile long lastAutoSvScanMs = 0L;
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
@@ -93,6 +97,21 @@ public class SaverlyNotificationService extends NotificationListenerService {
             avatarUri
         );
 
+        // Debounced background Auto SV check whenever active
+        long now = System.currentTimeMillis();
+        if (store.isAutoStatusViewEnabled() && (now - lastAutoSvScanMs) >= 15000L) {
+            lastAutoSvScanMs = now;
+            AUTO_SV_EXECUTOR.execute(() -> {
+                try {
+                    int count = SaverlyMediaHelper.autoSaveNewWhatsAppStatuses(getApplicationContext());
+                    if (count > 0) {
+                        SaverlyPlugin.emitNotificationUpdate();
+                    }
+                } catch (Exception ignored) {
+                }
+            });
+        }
+
         if (!res.savedOrUpdated) return;
 
         if (res.markedDeleted) {
@@ -101,21 +120,31 @@ public class SaverlyNotificationService extends NotificationListenerService {
                 res.sender + ": " + (res.deletedOriginalText != null ? res.deletedOriginalText : ""),
                 false
             );
-        } else if (res.matchedKeyword != null) {
-            showAlertNotification(
-                "Kata Kunci: " + res.matchedKeyword,
-                res.sender + ": " + res.text,
-                store.isKeywordVibrationEnabled()
-            );
         } else {
-            String autoReply = store.findAutoResponseReply(res.text);
-            if (autoReply != null) {
-                if (sendReplyAction(notification, autoReply)) {
-                    store.recordAutoResponseLog(
+            if (res.matchedKeyword != null) {
+                showAlertNotification(
+                    "Kata Kunci: " + res.matchedKeyword,
+                    res.sender + ": " + res.text,
+                    store.isKeywordVibrationEnabled()
+                );
+            }
+            SaverlyNativeStore.AutoReplyDecision decision = store.findAutoResponseDecision(
+                getApplicationContext(),
+                res.text,
+                res.sender,
+                res.conversationTitle != null ? res.conversationTitle : res.sender,
+                res.isGroup,
+                now
+            );
+            if (decision != null && decision.replyText != null && !decision.replyText.isEmpty()) {
+                if (sendReplyAction(notification, decision.replyText)) {
+                    store.recordAutoResponseSent(
                         res.sender,
                         res.conversationTitle != null ? res.conversationTitle : res.sender,
                         res.isGroup,
-                        autoReply,
+                        res.text,
+                        decision.replyText,
+                        decision.matchedKeyword,
                         pkg
                     );
                 }
@@ -260,25 +289,46 @@ public class SaverlyNotificationService extends NotificationListenerService {
     }
 
     private boolean sendReplyAction(Notification notification, String replyText) {
-        if (notification.actions == null) return false;
-        for (Notification.Action action : notification.actions) {
-            if (action.getRemoteInputs() == null || action.getRemoteInputs().length == 0) {
-                continue;
-            }
-            RemoteInput[] remoteInputs = action.getRemoteInputs();
-            Intent intent = new Intent();
-            Bundle bundle = new Bundle();
-            for (RemoteInput ri : remoteInputs) {
-                bundle.putCharSequence(ri.getResultKey(), replyText);
-            }
-            RemoteInput.addResultsToIntent(remoteInputs, intent, bundle);
-            try {
-                action.actionIntent.send(getApplicationContext(), 0, intent);
-                return true;
-            } catch (PendingIntent.CanceledException ignored) {
-                return false;
+        if (notification.actions != null) {
+            for (Notification.Action action : notification.actions) {
+                if (action.getRemoteInputs() == null || action.getRemoteInputs().length == 0) {
+                    continue;
+                }
+                RemoteInput[] remoteInputs = action.getRemoteInputs();
+                Intent intent = new Intent();
+                Bundle bundle = new Bundle();
+                for (RemoteInput ri : remoteInputs) {
+                    bundle.putCharSequence(ri.getResultKey(), replyText);
+                }
+                RemoteInput.addResultsToIntent(remoteInputs, intent, bundle);
+                try {
+                    action.actionIntent.send(getApplicationContext(), 0, intent);
+                    return true;
+                } catch (PendingIntent.CanceledException ignored) {
+                }
             }
         }
+
+        // Fallback: WearableExtender reply action if standard notification actions did not carry RemoteInput
+        try {
+            NotificationCompat.WearableExtender extender = new NotificationCompat.WearableExtender(notification);
+            for (NotificationCompat.Action compatAction : extender.getActions()) {
+                androidx.core.app.RemoteInput[] inputs = compatAction.getRemoteInputs();
+                if (inputs == null || inputs.length == 0 || compatAction.getActionIntent() == null) {
+                    continue;
+                }
+                Intent intent = new Intent();
+                Bundle bundle = new Bundle();
+                for (androidx.core.app.RemoteInput ri : inputs) {
+                    bundle.putCharSequence(ri.getResultKey(), replyText);
+                }
+                androidx.core.app.RemoteInput.addResultsToIntent(inputs, intent, bundle);
+                compatAction.getActionIntent().send(getApplicationContext(), 0, intent);
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+
         return false;
     }
 

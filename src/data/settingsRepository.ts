@@ -1,8 +1,22 @@
-import { LockMethod, SaverlySettingsState, SourcePackage } from '../types/saverly';
+import {
+  AutoResponseCooldownMinutes,
+  AutoResponseHistoryItem,
+  AutoResponseTarget,
+  AutoSavedStatusRecord,
+  AutoSvFolderMode,
+  AutoSvMediaType,
+  AutoSvQuality,
+  LockMethod,
+  SaverlySettingsState,
+  SourcePackage,
+} from '../types/saverly';
 
 const STORAGE_KEY = 'saverly_native_prefs';
 const LOCK_HASH_KEY = 'saverly_lock_hash';
 const BIOMETRIC_CRED_KEY = 'saverly_biometric_cred_id';
+const AUTO_SV_HISTORY_KEY = 'saverly_auto_sv_history_v1';
+const AUTO_RESPONSE_HISTORY_KEY = 'saverly_auto_response_history_v1';
+const AUTO_RESPONSE_COOLDOWN_KEY = 'saverly_auto_response_cooldowns_v1';
 
 export const DEFAULT_SETTINGS: SaverlySettingsState = {
   sourcePackage: 'all',
@@ -16,11 +30,26 @@ export const DEFAULT_SETTINGS: SaverlySettingsState = {
   keywordNotifications: [],
   keywordVibrationEnabled: true,
   stickerSavingEnabled: true,
+
   autoStatusViewEnabled: true,
+  autoSvMediaType: 'BOTH',
+  autoSvFolderMode: 'DEFAULT',
+  autoSvCustomFolderLabel: '',
+  autoSvQuality: 'ORIGINAL',
+
   autoResponseEnabled: false,
+  autoResponseDefaultReply: 'Maaf, saya sedang sibuk, nanti saya balas ya',
+  autoResponseTarget: 'ALL',
+  autoResponseSpecificNumbers: [],
+  autoResponseScheduleEnabled: false,
+  autoResponseStartTime: '08:00',
+  autoResponseEndTime: '17:00',
+  autoResponseDays: [1, 2, 3, 4, 5, 6, 7],
+  autoResponseCooldownMinutes: 10,
   autoResponseRules: [
     { id: '1', trigger: 'P', reply: 'Maaf lagi sibuk, nanti dibalas ya', active: true },
   ],
+
   lockMethod: 'NONE',
   biometricEnabled: false,
   biometricAutoPrompt: true,
@@ -44,6 +73,18 @@ function sanitizeStringList(list: unknown): string[] {
   return out;
 }
 
+function sanitizeDays(days: unknown): number[] {
+  if (!Array.isArray(days)) return [1, 2, 3, 4, 5, 6, 7];
+  const valid = Array.from(
+    new Set(
+      days
+        .map((d) => Number(d))
+        .filter((d) => Number.isInteger(d) && d >= 1 && d <= 7)
+    )
+  ).sort((a, b) => a - b);
+  return valid.length > 0 ? valid : [1, 2, 3, 4, 5, 6, 7];
+}
+
 export function loadSettings(): SaverlySettingsState {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
@@ -59,6 +100,29 @@ export function loadSettings(): SaverlySettingsState {
       parsed.lockMethod === 'PASSWORD'
         ? parsed.lockMethod
         : 'NONE';
+
+    const autoSvMediaType: AutoSvMediaType =
+      parsed.autoSvMediaType === 'PHOTO' ||
+      parsed.autoSvMediaType === 'VIDEO' ||
+      parsed.autoSvMediaType === 'BOTH'
+        ? parsed.autoSvMediaType
+        : 'BOTH';
+    const autoSvFolderMode: AutoSvFolderMode =
+      parsed.autoSvFolderMode === 'CUSTOM' ? 'CUSTOM' : 'DEFAULT';
+    const autoSvQuality: AutoSvQuality =
+      parsed.autoSvQuality === 'COMPRESSED' ? 'COMPRESSED' : 'ORIGINAL';
+
+    const autoResponseTarget: AutoResponseTarget =
+      parsed.autoResponseTarget === 'CONTACTS_ONLY' ||
+      parsed.autoResponseTarget === 'SPECIFIC_NUMBERS'
+        ? parsed.autoResponseTarget
+        : 'ALL';
+
+    const autoResponseCooldownMinutes: AutoResponseCooldownMinutes =
+      parsed.autoResponseCooldownMinutes === 30 ||
+      parsed.autoResponseCooldownMinutes === 60
+        ? parsed.autoResponseCooldownMinutes
+        : 10;
 
     const rules = Array.isArray(parsed.autoResponseRules)
       ? parsed.autoResponseRules.map((r: any, idx: number) => ({
@@ -81,9 +145,38 @@ export function loadSettings(): SaverlySettingsState {
       keywordNotifications: sanitizeStringList(parsed.keywordNotifications),
       keywordVibrationEnabled: parsed.keywordVibrationEnabled ?? true,
       stickerSavingEnabled: parsed.stickerSavingEnabled ?? true,
+
       autoStatusViewEnabled: parsed.autoStatusViewEnabled ?? true,
+      autoSvMediaType,
+      autoSvFolderMode,
+      autoSvCustomFolderLabel:
+        typeof parsed.autoSvCustomFolderLabel === 'string'
+          ? parsed.autoSvCustomFolderLabel
+          : '',
+      autoSvQuality,
+
       autoResponseEnabled: parsed.autoResponseEnabled ?? false,
+      autoResponseDefaultReply:
+        typeof parsed.autoResponseDefaultReply === 'string'
+          ? parsed.autoResponseDefaultReply
+          : DEFAULT_SETTINGS.autoResponseDefaultReply,
+      autoResponseTarget,
+      autoResponseSpecificNumbers: sanitizeStringList(parsed.autoResponseSpecificNumbers),
+      autoResponseScheduleEnabled: parsed.autoResponseScheduleEnabled ?? false,
+      autoResponseStartTime:
+        typeof parsed.autoResponseStartTime === 'string' &&
+        /^\d{2}:\d{2}$/.test(parsed.autoResponseStartTime)
+          ? parsed.autoResponseStartTime
+          : '08:00',
+      autoResponseEndTime:
+        typeof parsed.autoResponseEndTime === 'string' &&
+        /^\d{2}:\d{2}$/.test(parsed.autoResponseEndTime)
+          ? parsed.autoResponseEndTime
+          : '17:00',
+      autoResponseDays: sanitizeDays(parsed.autoResponseDays),
+      autoResponseCooldownMinutes,
       autoResponseRules: rules,
+
       lockMethod,
       biometricEnabled: parsed.biometricEnabled ?? false,
       biometricAutoPrompt: parsed.biometricAutoPrompt ?? true,
@@ -100,6 +193,88 @@ export function saveSettings(state: SaverlySettingsState): void {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
   } catch {
     // Ignore storage quota errors cleanly
+  }
+}
+
+export function loadAutoSavedStatuses(): AutoSavedStatusRecord[] {
+  try {
+    const raw = localStorage.getItem(AUTO_SV_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function persistAutoSavedStatuses(list: AutoSavedStatusRecord[]): AutoSavedStatusRecord[] {
+  const sorted = [...list].sort((a, b) => b.savedAtMs - a.savedAtMs);
+  try {
+    localStorage.setItem(AUTO_SV_HISTORY_KEY, JSON.stringify(sorted.slice(0, 200)));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+  return sorted;
+}
+
+export function loadAutoResponseHistory(): AutoResponseHistoryItem[] {
+  try {
+    const raw = localStorage.getItem(AUTO_RESPONSE_HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+export function persistAutoResponseHistory(
+  list: AutoResponseHistoryItem[]
+): AutoResponseHistoryItem[] {
+  const sorted = [...list].sort((a, b) => b.timestamp - a.timestamp);
+  try {
+    localStorage.setItem(AUTO_RESPONSE_HISTORY_KEY, JSON.stringify(sorted.slice(0, 200)));
+  } catch {
+    // Ignore storage quota errors cleanly
+  }
+  return sorted;
+}
+
+export function loadAutoResponseCooldowns(): Record<string, number> {
+  try {
+    const raw = localStorage.getItem(AUTO_RESPONSE_COOLDOWN_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+export function saveAutoResponseCooldown(recipientKey: string, timestamp: number): void {
+  try {
+    const map = loadAutoResponseCooldowns();
+    map[recipientKey] = timestamp;
+    localStorage.setItem(AUTO_RESPONSE_COOLDOWN_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors cleanly
+  }
+}
+
+export function clearAutoResponseCooldownsAndHistory(): void {
+  try {
+    localStorage.removeItem(AUTO_RESPONSE_HISTORY_KEY);
+    localStorage.removeItem(AUTO_RESPONSE_COOLDOWN_KEY);
+  } catch {
+    // Ignore storage errors cleanly
+  }
+}
+
+export function clearAutoSavedStatusesStorage(): void {
+  try {
+    localStorage.removeItem(AUTO_SV_HISTORY_KEY);
+  } catch {
+    // Ignore storage errors cleanly
   }
 }
 

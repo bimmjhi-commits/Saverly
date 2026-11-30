@@ -15,7 +15,7 @@ import {
 } from '../services/nativeBridge';
 import { VideoPlayerModal } from './VideoPlayerModal';
 
-type StatusFilter = 'PHOTO' | 'VIDEO';
+type StatusFilter = 'ALL' | 'PHOTO' | 'VIDEO';
 
 interface StatusScreenProps {
   items: LocalMediaItem[];
@@ -27,7 +27,7 @@ interface StatusScreenProps {
 }
 
 function formatThumbnailDuration(seconds?: number): string {
-  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '';
+  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '24J LAGI';
   const totalSecs = Math.floor(seconds);
   const mins = Math.floor(totalSecs / 60);
   const secs = totalSecs % 60;
@@ -69,16 +69,22 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
   onRefresh,
   onShowToast,
 }) => {
-  const [filter, setFilter] = useState<StatusFilter>('PHOTO');
+  const [filter, setFilter] = useState<StatusFilter>('ALL');
   const [selectedItem, setSelectedItem] = useState<LocalMediaItem | null>(null);
   const [durationsById, setDurationsById] = useState<Record<string, number>>({});
+  const [savingAll, setSavingAll] = useState(false);
+  const [savingProgress, setSavingProgress] = useState<string | null>(null);
+  const [allSaved, setAllSaved] = useState(false);
+
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const filtered = useMemo(() => {
-    return items.filter((item) =>
-      filter === 'VIDEO' ? item.isVideo : !item.isVideo
-    );
+    return items.filter((item) => {
+      if (filter === 'PHOTO') return !item.isVideo;
+      if (filter === 'VIDEO') return item.isVideo;
+      return true;
+    });
   }, [items, filter]);
 
   const handleTriggerFolderPicker = () => {
@@ -89,12 +95,38 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
     folderInputRef.current?.click();
   };
 
-  const handleTriggerFilePicker = () => {
-    fileInputRef.current?.click();
+  const handleOpenWhatsApp = () => {
+    try {
+      window.location.href = 'whatsapp://';
+      setTimeout(() => {
+        window.open('https://wa.me', '_blank');
+      }, 500);
+    } catch {
+      window.open('https://wa.me', '_blank');
+    }
+  };
+
+  const handleSaveAll = async () => {
+    if (filtered.length === 0) return;
+    setSavingAll(true);
+    let count = 0;
+    for (let i = 0; i < filtered.length; i++) {
+      setSavingProgress(`Menyimpan ${i + 1}/${filtered.length}...`);
+      try {
+        await downloadMediaItem(filtered[i]);
+        count++;
+      } catch {
+        // ignore individual error
+      }
+    }
+    setSavingAll(false);
+    setSavingProgress(null);
+    setAllSaved(true);
+    onShowToast(`Berhasil menyimpan ${count} file.`);
   };
 
   return (
-    <div className="space-y-3 min-h-[70vh]">
+    <div className="space-y-4 min-h-[75vh] pb-16 bg-[#000000] text-white">
       <input
         ref={fileInputRef}
         type="file"
@@ -124,212 +156,252 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
         className="hidden"
       />
 
-      {/* Header */}
-      <div className="space-y-3">
-        <div className="flex items-center justify-between gap-4">
-          <div>
-            <p className="text-[10px] font-mono text-[#888888] tracking-[0.15em]">
-              STATUS WHATSAPP
-            </p>
-            <h1 className="text-[22px] font-bold text-white">Status</h1>
+      {/* Top Bar / Header */}
+      <div className="flex items-center justify-between gap-3 border-b border-[#222222] pb-3">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-white text-black font-extrabold flex items-center justify-center text-sm tracking-tight shadow-sm">
+            S
           </div>
-
-          <div className="flex items-center gap-2 shrink-0">
-            <button
-              type="button"
-              onClick={handleTriggerFolderPicker}
-              className="h-[40px] px-3 rounded-xl bg-[#0A0A0A] border border-[#222222] flex items-center gap-2 text-xs font-semibold text-white hover:bg-[#181818] cursor-pointer whitespace-nowrap"
-            >
-              <FolderPlus className="w-4 h-4" />
-              <span>Pilih Folder .Statuses</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={onRefresh}
-              aria-label="Refresh"
-              title="Refresh"
-              className="w-[40px] h-[40px] rounded-full bg-[#0A0A0A] border border-[#222222] flex items-center justify-center text-[#888888] hover:text-white cursor-pointer shrink-0"
-            >
-              <RefreshCw className="w-4 h-4" />
-            </button>
-          </div>
+          <span className="text-base font-extrabold tracking-wide text-white">
+            SAVERLY
+          </span>
         </div>
 
-        {/* Strictly 2 Symmetrical 50%-50% Filter Buttons aligned flush with card below */}
-        <div className="grid grid-cols-2 gap-2.5 w-full">
-          {(
-            [
-              { key: 'PHOTO', label: 'Foto' },
-              { key: 'VIDEO', label: 'Video' },
-            ] as const
-          ).map((tab) => {
-            const active = filter === tab.key;
-            return (
-              <button
-                key={tab.key}
-                type="button"
-                onClick={() => setFilter(tab.key)}
-                className={`w-full h-10 rounded-full text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
-                  active
-                    ? 'bg-white text-black font-bold'
-                    : 'bg-[#1A1A1A] text-[#888888] hover:text-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <button
+          type="button"
+          onClick={handleOpenWhatsApp}
+          className="h-9 px-4 rounded-full bg-white text-black font-bold text-xs hover:bg-neutral-200 transition-colors cursor-pointer shadow-md whitespace-nowrap"
+        >
+          Buka WhatsApp
+        </button>
+      </div>
+
+      {/* Section Title & Count & Refresh */}
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <div>
+          <h1 className="text-2xl font-bold text-white">Status</h1>
+          <p className="text-xs font-mono text-[#888888] mt-0.5">
+            Total {filtered.length} file {filter === 'PHOTO' ? 'Foto' : filter === 'VIDEO' ? 'Video' : 'Media'}
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleTriggerFolderPicker}
+            className="h-10 px-3 rounded-xl bg-[#121212] border border-[#262626] flex items-center gap-1.5 text-xs font-semibold text-white hover:bg-[#1a1a1a] cursor-pointer whitespace-nowrap"
+          >
+            <FolderPlus className="w-4 h-4" />
+            <span className="hidden sm:inline">Pilih Folder</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={onRefresh}
+            aria-label="Refresh"
+            title="Refresh"
+            className="w-10 h-10 rounded-xl bg-[#121212] border border-[#262626] flex items-center justify-center text-[#888888] hover:text-white cursor-pointer shrink-0"
+          >
+            <RefreshCw className="w-4 h-4" />
+          </button>
         </div>
       </div>
 
-      {/* Content */}
-      {!mediaPermGranted ? (
-        <div className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-8 text-center flex flex-col items-center justify-center min-h-[280px]">
-          <p className="text-[15px] font-bold text-white">
-            Akses Penyimpanan Diperlukan
-          </p>
-          <p className="mt-1.5 text-xs text-[#888888] max-w-md leading-relaxed">
-            Berikan izin akses file / pilih folder .Statuses WhatsApp untuk memindai status secara lokal.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-2 justify-center">
+      {/* 3 Filters: Semua, Foto, Video */}
+      <div className="grid grid-cols-3 gap-2 w-full pt-1">
+        {(
+          [
+            { key: 'ALL', label: 'Semua' },
+            { key: 'PHOTO', label: 'Foto' },
+            { key: 'VIDEO', label: 'Video' },
+          ] as const
+        ).map((tab) => {
+          const active = filter === tab.key;
+          return (
             <button
+              key={tab.key}
               type="button"
-              onClick={handleTriggerFolderPicker}
-              className="h-11 px-5 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer whitespace-nowrap"
+              onClick={() => {
+                setFilter(tab.key);
+                setAllSaved(false);
+              }}
+              className={`h-10 rounded-full text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
+                active
+                  ? 'bg-white text-black font-bold shadow-md'
+                  : 'bg-[#1A1A1A] text-[#888888] hover:text-white border border-[#262626]'
+              }`}
             >
-              PILIH FOLDER .STATUSES MANUAL
+              {tab.label}
             </button>
-          </div>
+          );
+        })}
+      </div>
+
+      {/* Content / Grid */}
+      {!mediaPermGranted ? (
+        <div className="rounded-[20px] bg-[#0A0A0A] border border-[#262626] p-8 text-center flex flex-col items-center justify-center min-h-[300px] space-y-3">
+          <p className="text-base font-bold text-white">
+            Izin Akses Penyimpanan Diperlukan
+          </p>
+          <p className="text-xs text-[#888888] max-w-sm leading-relaxed">
+            SAVERLY membutuhkan izin akses folder .Statuses WhatsApp untuk memindai dan menyimpan status dengan kualitas asli tanpa kompres.
+          </p>
+          <button
+            type="button"
+            onClick={handleTriggerFolderPicker}
+            className="h-11 px-6 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer shadow-lg"
+          >
+            BERI IZIN &amp; PILIH FOLDER
+          </button>
         </div>
       ) : !mediaFolderEnabled ? (
-        <div className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-8 text-center flex items-center justify-center min-h-[280px]">
-          <p className="text-[13px] text-[#888888]">
-            Akses folder media sedang dimatikan di Pengaturan.
+        <div className="rounded-[20px] bg-[#0A0A0A] border border-[#262626] p-8 text-center flex items-center justify-center min-h-[280px]">
+          <p className="text-xs text-[#888888]">
+            Akses folder media sedang dinonaktifkan di Pengaturan.
           </p>
         </div>
       ) : filtered.length === 0 ? (
-        <div className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-8 text-center flex flex-col items-center justify-center min-h-[280px]">
-          <p className="text-[15px] font-semibold text-white">
-            Belum ada status yang dilihat. Buka WhatsApp dan tonton status sampai habis, lalu refresh di sini.
-          </p>
-          <div className="mt-4 flex items-center gap-2">
+        <div className="rounded-[20px] bg-[#0A0A0A] border border-[#262626] p-10 text-center flex flex-col items-center justify-center min-h-[320px] space-y-4">
+          <div className="w-14 h-14 rounded-full bg-[#181818] border border-[#262626] flex items-center justify-center text-[#888888]">
+            <FolderPlus className="w-6 h-6" />
+          </div>
+          <div className="space-y-1">
+            <p className="text-base font-bold text-white">Belum ada status</p>
+            <p className="text-xs text-[#888888] max-w-xs leading-relaxed">
+              Tonton status WhatsApp Anda terlebih dahulu, lalu kembali ke sini dan klik Refresh.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
+            <button
+              type="button"
+              onClick={handleOpenWhatsApp}
+              className="h-10 px-4 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer shadow-md"
+            >
+              Buka WhatsApp
+            </button>
             <button
               type="button"
               onClick={onRefresh}
-              className="h-10 px-4 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer whitespace-nowrap"
+              className="h-10 px-4 rounded-xl bg-[#181818] border border-[#262626] text-white font-semibold text-xs hover:bg-[#222222] cursor-pointer"
             >
-              Refresh
-            </button>
-            <button
-              type="button"
-              onClick={handleTriggerFilePicker}
-              className="h-10 px-4 rounded-xl bg-[#1A1A1A] border border-[#262626] text-white font-semibold text-xs hover:bg-[#222222] cursor-pointer whitespace-nowrap"
-            >
-              Pilih File Status
+              Refresh Status
             </button>
           </div>
         </div>
-      ) : filter === 'VIDEO' ? (
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
-          {filtered.map((item) => {
-            const rawDuration = item.durationSec ?? durationsById[item.id];
-            const durationText = formatThumbnailDuration(rawDuration);
-            const timeStr = formatIndonesianTimestamp(item.lastModifiedMs);
+      ) : (
+        <div className="space-y-4">
+          {/* SIMPAN SEMUA / TERSIMPAN SEMUA Button */}
+          <button
+            type="button"
+            disabled={savingAll}
+            onClick={handleSaveAll}
+            className={`w-full h-12 rounded-xl font-bold text-xs tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-lg ${
+              allSaved
+                ? 'bg-[#181818] border border-[#262626] text-[#888888] cursor-default'
+                : 'bg-white text-black hover:bg-neutral-200'
+            }`}
+          >
+            <Download className="w-4 h-4" />
+            <span>
+              {savingAll
+                ? savingProgress || 'Menyimpan...'
+                : allSaved
+                  ? 'TERSIMPAN SEMUA'
+                  : 'SIMPAN SEMUA'}
+            </span>
+          </button>
 
-            return (
-              <div
-                key={item.id}
-                onClick={() => setSelectedItem(item)}
-                className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] overflow-hidden hover:border-[#333333] transition-colors cursor-pointer flex flex-col"
-              >
-                <div className="relative aspect-square bg-[#121212] overflow-hidden">
-                  <video
-                    src={item.dataUrl}
-                    muted
-                    playsInline
-                    preload="metadata"
-                    onLoadedMetadata={(e) => {
-                      const dur = e.currentTarget.duration;
-                      if (
-                        Number.isFinite(dur) &&
-                        dur > 0 &&
-                        item.durationSec == null &&
-                        durationsById[item.id] == null
-                      ) {
-                        setDurationsById((prev) => ({ ...prev, [item.id]: dur }));
-                      }
-                    }}
-                    className="w-full h-full object-cover"
-                  />
-                  <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
-                    <div className="w-11 h-11 rounded-full bg-black/70 border border-white/25 flex items-center justify-center text-white">
-                      <Play className="w-5 h-5 fill-white ml-0.5" />
-                    </div>
+          {/* 3-Column Grid with 12dp rounded corners, portrait aspect ratio */}
+          <div className="grid grid-cols-3 gap-2.5">
+            {filtered.map((item) => {
+              const rawDuration = item.durationSec ?? durationsById[item.id];
+              const durationText = formatThumbnailDuration(rawDuration);
+
+              return (
+                <div
+                  key={item.id}
+                  onClick={() => setSelectedItem(item)}
+                  className="relative group rounded-[12px] bg-[#121212] border border-[#222222] overflow-hidden aspect-[3/4] hover:border-[#444444] transition-all cursor-pointer flex flex-col justify-between shadow-sm"
+                >
+                  <div className="absolute inset-0 bg-[#0A0A0A] flex items-center justify-center overflow-hidden">
+                    {item.isVideo ? (
+                      <video
+                        src={item.dataUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        onLoadedMetadata={(e) => {
+                          const dur = e.currentTarget.duration;
+                          if (
+                            Number.isFinite(dur) &&
+                            dur > 0 &&
+                            item.durationSec == null &&
+                            durationsById[item.id] == null
+                          ) {
+                            setDurationsById((prev) => ({ ...prev, [item.id]: dur }));
+                          }
+                        }}
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <img
+                        src={item.dataUrl}
+                        alt={item.name}
+                        className="w-full h-full object-cover"
+                      />
+                    )}
                   </div>
-                  {durationText && (
-                    <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono font-semibold text-white tabular-nums">
-                      {durationText}
-                    </span>
+
+                  {/* Top-Right Download Button inside semi-transparent black circle */}
+                  <div className="absolute top-2 right-2 z-10">
+                    <button
+                      type="button"
+                      aria-label="Unduh"
+                      onClick={async (e) => {
+                        e.stopPropagation();
+                        const msg = await downloadMediaItem(item);
+                        onShowToast(msg);
+                      }}
+                      className="w-8 h-8 rounded-full bg-black/60 backdrop-blur-md border border-white/20 flex items-center justify-center text-white hover:bg-black/85 cursor-pointer shadow"
+                    >
+                      <Download className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  {/* Video overlays or bottom badges */}
+                  {item.isVideo ? (
+                    <>
+                      <div className="absolute inset-0 bg-black/25 flex items-center justify-center pointer-events-none">
+                        <div className="w-9 h-9 rounded-full bg-black/70 border border-white/30 flex items-center justify-center text-white shadow">
+                          <Play className="w-4 h-4 fill-white ml-0.5" />
+                        </div>
+                      </div>
+                      <div className="absolute bottom-2 left-2 z-10">
+                        <span className="px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-sm text-[9px] font-mono font-bold text-white tracking-wide">
+                          VIDEO
+                        </span>
+                      </div>
+                      <div className="absolute bottom-2 right-2 z-10">
+                        <span className="px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-sm text-[9px] font-mono font-bold text-white tracking-wider">
+                          {durationText}
+                        </span>
+                      </div>
+                    </>
+                  ) : (
+                    <div className="absolute bottom-2 left-2 z-10">
+                      <span className="px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-sm text-[9px] font-mono font-bold text-white tracking-wide">
+                        FOTO
+                      </span>
+                    </div>
                   )}
                 </div>
-
-                <div className="p-2.5 space-y-0.5">
-                  <p className="text-xs font-semibold text-white truncate">
-                    {item.name}
-                  </p>
-                  <div className="flex items-center justify-between gap-2 text-[10px] font-mono text-[#888888]">
-                    <span className="truncate">{timeStr}</span>
-                    <span className="shrink-0">
-                      {Math.round(item.sizeBytes / 1024)} KB
-                    </span>
-                  </div>
-                </div>
-              </div>
-            );
-          })}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {filtered.map((item) => {
-            const timeStr = formatIndonesianTimestamp(item.lastModifiedMs);
-            return (
-              <div
-                key={item.id}
-                onClick={() => setSelectedItem(item)}
-                className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-3 flex items-start gap-3 hover:border-[#333333] transition-colors cursor-pointer"
-              >
-                <div className="w-[52px] h-[52px] rounded-full bg-[#1A1A1A] border border-[#262626] flex items-center justify-center text-white font-bold text-lg shrink-0 overflow-hidden">
-                  <img
-                    src={item.dataUrl}
-                    alt={item.name}
-                    className="w-full h-full object-cover"
-                  />
-                </div>
-
-                <div className="flex-1 min-w-0 flex flex-col justify-center py-0.5 space-y-0.5">
-                  <div className="flex items-center justify-between gap-2">
-                    <p className="text-[15px] font-bold text-white truncate">
-                      {item.name}
-                    </p>
-                    <span className="text-[11px] font-mono text-[#888888] shrink-0">
-                      {timeStr}
-                    </span>
-                  </div>
-                  <p className="text-xs text-white/80 truncate">
-                    Foto Status WhatsApp
-                  </p>
-                  <p className="text-[11px] font-mono text-[#888888]">
-                    {Math.round(item.sizeBytes / 1024)} KB
-                  </p>
-                </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
       )}
 
-      {/* Fullscreen Video Player or Photo Lightbox */}
+      {/* Fullscreen Video Player Modal */}
       {selectedItem && selectedItem.isVideo && (
         <VideoPlayerModal
           item={selectedItem}
@@ -338,14 +410,23 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
         />
       )}
 
+      {/* Fullscreen Photo Lightbox */}
       {selectedItem && !selectedItem.isVideo && (
         <div className="fixed inset-0 z-50 bg-black/95 flex flex-col justify-between p-4">
-          <div className="flex justify-end">
+          <div className="flex items-center justify-between border-b border-[#222222] pb-3">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-white truncate">
+                {selectedItem.name}
+              </p>
+              <p className="text-[11px] font-mono text-[#888888]">
+                {formatIndonesianTimestamp(selectedItem.lastModifiedMs)} · {Math.round(selectedItem.sizeBytes / 1024)} KB
+              </p>
+            </div>
             <button
               type="button"
               onClick={() => setSelectedItem(null)}
               aria-label="Tutup"
-              className="w-11 h-11 rounded-full bg-[#121212] border border-[#262626] flex items-center justify-center text-white hover:bg-[#181818] cursor-pointer"
+              className="w-10 h-10 rounded-full bg-[#121212] border border-[#262626] flex items-center justify-center text-white hover:bg-[#181818] cursor-pointer"
             >
               <X className="w-5 h-5" />
             </button>
@@ -359,38 +440,35 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
             />
           </div>
 
-          <div className="w-full max-w-lg mx-auto space-y-2.5">
-            <p className="text-xs font-mono text-[#888888] truncate">
-              {selectedItem.name}
-            </p>
-            <div className="grid grid-cols-2 gap-2.5">
-              <button
-                type="button"
-                onClick={async () => {
-                  const msg = await downloadMediaItem(selectedItem);
-                  onShowToast(msg);
-                }}
-                className="h-[46px] rounded-xl bg-white text-black font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-neutral-200 cursor-pointer whitespace-nowrap"
-              >
-                <Download className="w-4 h-4" />
-                <span>SIMPAN</span>
-              </button>
+          <div className="w-full max-w-lg mx-auto grid grid-cols-2 gap-3 pt-2">
+            <button
+              type="button"
+              onClick={async () => {
+                const msg = await downloadMediaItem(selectedItem);
+                onShowToast(msg);
+              }}
+              className="h-12 rounded-xl bg-white text-black font-bold text-xs flex items-center justify-center gap-2 hover:bg-neutral-200 cursor-pointer shadow-lg whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              <span>SIMPAN</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await shareMediaItem(selectedItem);
-                  onShowToast(res.message);
-                }}
-                className="h-[46px] rounded-xl bg-transparent border border-[#262626] text-white font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-[#181818] cursor-pointer whitespace-nowrap"
-              >
-                <Share2 className="w-4 h-4" />
-                <span>BAGIKAN</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await shareMediaItem(selectedItem);
+                onShowToast(res.message);
+              }}
+              className="h-12 rounded-xl bg-[#121212] border border-[#262626] text-white font-bold text-xs flex items-center justify-center gap-2 hover:bg-[#1a1a1a] cursor-pointer shadow-lg whitespace-nowrap"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>BAGIKAN</span>
+            </button>
           </div>
         </div>
       )}
     </div>
   );
 };
+
+export default StatusScreen;

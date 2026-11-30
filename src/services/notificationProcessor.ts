@@ -1,5 +1,6 @@
 import {
   ActivityLogEntity,
+  AutoResponseHistoryItem,
   SavedMessageEntity,
   SaverlySettingsState,
 } from '../types/saverly';
@@ -8,6 +9,12 @@ import {
   findLatestNonDeleted,
   formatDateKey,
 } from '../data/saverlyDatabase';
+import {
+  loadAutoResponseCooldowns,
+  loadAutoResponseHistory,
+  persistAutoResponseHistory,
+  saveAutoResponseCooldown,
+} from '../data/settingsRepository';
 
 export interface NotificationPayloadInput {
   rawTitle: string;
@@ -22,6 +29,7 @@ export interface ProcessNotificationResult {
   messages: SavedMessageEntity[];
   logs: ActivityLogEntity[];
   status: 'saved' | 'marked_deleted' | 'ignored';
+  autoReplySent?: AutoResponseHistoryItem;
   alert?: {
     title: string;
     body: string;
@@ -89,6 +97,136 @@ export function triggerKeywordVibration(enabled: boolean): void {
   } catch {
     // Ignore vibration restrictions
   }
+}
+
+function parseHhMmToMinutes(hhmm: string): number {
+  const parts = hhmm.split(':');
+  const h = Number(parts[0] || 0);
+  const m = Number(parts[1] || 0);
+  return Math.max(0, Math.min(1439, h * 60 + m));
+}
+
+export function isWithinAutoResponseSchedule(
+  settings: SaverlySettingsState,
+  timestampMs: number
+): boolean {
+  if (!settings.autoResponseScheduleEnabled) return true;
+
+  const dt = new Date(timestampMs);
+  // JS getDay(): 0 = Sun .. 6 = Sat -> convert to 1 = Sen .. 7 = Min
+  const jsDay = dt.getDay();
+  const isoDay = jsDay === 0 ? 7 : jsDay;
+  if (!settings.autoResponseDays.includes(isoDay)) {
+    return false;
+  }
+
+  const nowMin = dt.getHours() * 60 + dt.getMinutes();
+  const startMin = parseHhMmToMinutes(settings.autoResponseStartTime);
+  const endMin = parseHhMmToMinutes(settings.autoResponseEndTime);
+
+  if (startMin === endMin) return true;
+  if (startMin < endMin) {
+    return nowMin >= startMin && nowMin <= endMin;
+  }
+  // Overnight span (e.g. 22:00 - 06:00)
+  return nowMin >= startMin || nowMin <= endMin;
+}
+
+function normalizePhoneDigits(raw: string): string {
+  const digits = raw.replace(/\D/g, '');
+  if (digits.startsWith('62')) return `0${digits.slice(2)}`;
+  return digits;
+}
+
+function looksLikeUnsavedPhoneNumber(sender: string): boolean {
+  const trimmed = sender.trim();
+  return /^\+?\d[\d\s\-()]{5,}$/.test(trimmed);
+}
+
+export function matchesAutoResponseTarget(
+  settings: SaverlySettingsState,
+  sender: string,
+  conversationTitle: string,
+  isGroup: boolean
+): boolean {
+  if (settings.autoResponseTarget === 'ALL') return true;
+  if (settings.autoResponseTarget === 'CONTACTS_ONLY') {
+    if (isGroup) return false;
+    return !looksLikeUnsavedPhoneNumber(sender);
+  }
+  // SPECIFIC_NUMBERS
+  const targets = settings.autoResponseSpecificNumbers;
+  if (!targets || targets.length === 0) return false;
+
+  const senderLower = sender.trim().toLowerCase();
+  const convLower = conversationTitle.trim().toLowerCase();
+  const senderDigits = normalizePhoneDigits(sender);
+  const convDigits = normalizePhoneDigits(conversationTitle);
+
+  return targets.some((entry) => {
+    const cleanEntry = entry.trim().toLowerCase();
+    if (!cleanEntry) return false;
+    if (senderLower.includes(cleanEntry) || convLower.includes(cleanEntry)) {
+      return true;
+    }
+    const entryDigits = normalizePhoneDigits(entry);
+    if (entryDigits.length >= 6) {
+      return (
+        senderDigits.endsWith(entryDigits) ||
+        entryDigits.endsWith(senderDigits) ||
+        convDigits.endsWith(entryDigits)
+      );
+    }
+    return false;
+  });
+}
+
+export function evaluateAutoResponse(
+  incomingText: string,
+  sender: string,
+  conversationTitle: string,
+  isGroup: boolean,
+  settings: SaverlySettingsState,
+  nowMs: number
+): { replyText: string; matchedKeyword?: string } | null {
+  if (!settings.autoResponseEnabled) return null;
+  if (!isWithinAutoResponseSchedule(settings, nowMs)) return null;
+  if (!matchesAutoResponseTarget(settings, sender, conversationTitle, isGroup)) {
+    return null;
+  }
+
+  const recipientKey = `${conversationTitle.toLowerCase()}__${sender.toLowerCase()}`;
+  const cooldowns = loadAutoResponseCooldowns();
+  const lastSent = cooldowns[recipientKey] || 0;
+  const cooldownMs = settings.autoResponseCooldownMinutes * 60 * 1000;
+  if (lastSent > 0 && nowMs - lastSent < cooldownMs) {
+    return null;
+  }
+
+  const lowerIncoming = incomingText.toLowerCase();
+  const matchedRule = (settings.autoResponseRules || []).find(
+    (r) =>
+      r.active &&
+      r.trigger.trim().length > 0 &&
+      r.reply.trim().length > 0 &&
+      lowerIncoming.includes(r.trigger.trim().toLowerCase())
+  );
+
+  if (matchedRule) {
+    return {
+      replyText: matchedRule.reply.trim(),
+      matchedKeyword: matchedRule.trigger.trim(),
+    };
+  }
+
+  const defaultReply = (settings.autoResponseDefaultReply || '').trim();
+  if (defaultReply.length > 0) {
+    return {
+      replyText: defaultReply,
+    };
+  }
+
+  return null;
 }
 
 export function processNotificationEvent(
@@ -235,45 +373,58 @@ export function processNotificationEvent(
     ...nextLogs,
   ];
 
-  // Auto Response Logic
-  if (
-    settings.autoResponseEnabled &&
-    settings.autoResponseRules &&
-    settings.autoResponseRules.length > 0
-  ) {
-    const matchedRule = settings.autoResponseRules.find(
-      (r) =>
-        r.active &&
-        r.trigger.trim().length > 0 &&
-        rawText.toLowerCase().includes(r.trigger.toLowerCase())
-    );
-    if (matchedRule) {
-      const replyId =
-        nextMessages.reduce((max, item) => Math.max(max, item.id), 0) + 1;
-      const replyMsg: SavedMessageEntity = {
-        id: replyId,
-        sender: 'Anda (Auto Response)',
-        conversationTitle: normalizedConversation,
-        text: matchedRule.reply,
-        packageName: input.packageName,
-        isGroup,
-        isDeleted: false,
-        isPinned: false,
+  // Auto Response Logic (schedule + target + cooldown + keyword -> default fallback)
+  let autoReplySent: AutoResponseHistoryItem | undefined;
+  const evaluatedReply = evaluateAutoResponse(
+    rawText,
+    normalizedSender,
+    normalizedConversation,
+    isGroup,
+    settings,
+    now
+  );
+
+  if (evaluatedReply) {
+    const recipientKey = `${normalizedConversation.toLowerCase()}__${normalizedSender.toLowerCase()}`;
+    saveAutoResponseCooldown(recipientKey, now);
+
+    const replyId =
+      nextMessages.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+    const replyMsg: SavedMessageEntity = {
+      id: replyId,
+      sender: 'Anda (Auto Response)',
+      conversationTitle: normalizedConversation,
+      text: evaluatedReply.replyText,
+      packageName: input.packageName,
+      isGroup,
+      isDeleted: false,
+      isPinned: false,
+      timestamp: now + 200,
+      notificationKey: `web_auto_${now}_${replyId}`,
+    };
+    nextMessages = [replyMsg, ...nextMessages];
+    nextLogs = [
+      {
+        id: logId + 1,
+        dateKey,
+        actionType: 'auto_response',
+        detail: `Auto-response ke ${normalizedSender}: "${evaluatedReply.replyText}"`,
         timestamp: now + 200,
-        notificationKey: `web_auto_${now}_${replyId}`,
-      };
-      nextMessages = [replyMsg, ...nextMessages];
-      nextLogs = [
-        {
-          id: logId + 1,
-          dateKey,
-          actionType: 'auto_response',
-          detail: `Auto-response ke ${normalizedSender}: "${matchedRule.reply}"`,
-          timestamp: now + 200,
-        },
-        ...nextLogs,
-      ];
-    }
+      },
+      ...nextLogs,
+    ];
+
+    autoReplySent = {
+      id: `ar_${now}_${replyId}`,
+      recipient: normalizedSender,
+      incomingText: rawText,
+      replyText: evaluatedReply.replyText,
+      matchedKeyword: evaluatedReply.matchedKeyword,
+      packageName: input.packageName,
+      timestamp: now + 200,
+    };
+    const existingHist = loadAutoResponseHistory();
+    persistAutoResponseHistory([autoReplySent, ...existingHist]);
   }
 
   const matchedKeyword = settings.keywordNotifications.find(
@@ -293,6 +444,7 @@ export function processNotificationEvent(
     messages: nextMessages,
     logs: nextLogs,
     status: 'saved',
+    autoReplySent,
     alert: matchedKeyword
       ? {
           title: `Kata Kunci: ${matchedKeyword}`,

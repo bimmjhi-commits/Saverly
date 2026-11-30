@@ -477,6 +477,9 @@ public class SaverlyPlugin extends Plugin {
     @PluginMethod
     public void scanStatuses(PluginCall call) {
         getBridge().execute(() -> {
+            if (SaverlyNativeStore.getInstance(getContext()).isAutoStatusViewEnabled()) {
+                SaverlyMediaHelper.autoSaveNewWhatsAppStatuses(getContext());
+            }
             JSONArray items = SaverlyMediaHelper.scanWhatsAppStatuses(getContext());
             JSObject ret = new JSObject();
             try {
@@ -553,5 +556,112 @@ public class SaverlyPlugin extends Plugin {
         } catch (Exception e) {
             call.reject("Gagal membagikan file.", e);
         }
+    }
+
+    @PluginMethod
+    public void requestSafAutoSvFolder(PluginCall call) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION
+                    | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                    | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+            );
+            startActivityForResult(call, intent, "onSafAutoSvFolderResult");
+        } catch (Exception e) {
+            call.reject("Gagal membuka pemilih folder tujuan Auto SV.", e);
+        }
+    }
+
+    @ActivityCallback
+    private void onSafAutoSvFolderResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        SaverlyNativeStore store = SaverlyNativeStore.getInstance(getContext());
+        boolean granted = false;
+        if (result.getResultCode() == Activity.RESULT_OK
+            && result.getData() != null
+            && result.getData().getData() != null) {
+            Uri treeUri = result.getData().getData();
+            int takeFlags = result.getData().getFlags()
+                & (Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            if ((takeFlags & Intent.FLAG_GRANT_WRITE_URI_PERMISSION) == 0) {
+                takeFlags |= Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            }
+            try {
+                getContext().getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+            } catch (Exception ignored) {
+            }
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            String label = docId != null && docId.contains(":")
+                ? docId.substring(docId.indexOf(':') + 1)
+                : treeUri.getLastPathSegment();
+            store.setAutoSvCustomFolder(treeUri.toString(), label != null ? label : "Folder Khusus");
+            granted = true;
+        }
+        JSObject ret = new JSObject();
+        ret.put("granted", granted);
+        ret.put("folderLabel", store.getAutoSvCustomFolderLabel());
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void runAutoSvNow(PluginCall call) {
+        getBridge().execute(() -> {
+            int savedCount = SaverlyMediaHelper.autoSaveNewWhatsAppStatuses(getContext());
+            JSONArray items = SaverlyNativeStore.getInstance(getContext()).getAutoSavedStatusesJson();
+            JSObject ret = new JSObject();
+            ret.put("savedCount", savedCount);
+            try {
+                ret.put("items", new JSArray(items.toString()));
+            } catch (Exception e) {
+                ret.put("items", new JSArray());
+            }
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void getAutoSavedStatuses(PluginCall call) {
+        getBridge().execute(() -> {
+            JSONArray items = SaverlyNativeStore.getInstance(getContext()).getAutoSavedStatusesJson();
+            JSObject ret = new JSObject();
+            try {
+                ret.put("items", new JSArray(items.toString()));
+            } catch (Exception e) {
+                ret.put("items", new JSArray());
+            }
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void deleteAutoSavedStatus(PluginCall call) {
+        String id = call.getString("id", "");
+        getBridge().execute(() -> {
+            String savedPath = SaverlyNativeStore.getInstance(getContext()).deleteAutoSavedStatusRecord(id);
+            SaverlyMediaHelper.deleteSavedStatusFile(getContext(), savedPath);
+            call.resolve();
+        });
+    }
+
+    @PluginMethod
+    public void getAutoResponseHistory(PluginCall call) {
+        getBridge().execute(() -> {
+            JSONArray items = SaverlyNativeStore.getInstance(getContext()).getAutoResponseHistoryJson();
+            JSObject ret = new JSObject();
+            try {
+                ret.put("items", new JSArray(items.toString()));
+            } catch (Exception e) {
+                ret.put("items", new JSArray());
+            }
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void clearAutoResponseHistory(PluginCall call) {
+        SaverlyNativeStore.getInstance(getContext()).clearAutoResponseHistoryAndCooldowns();
+        call.resolve();
     }
 }
