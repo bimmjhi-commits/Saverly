@@ -3,23 +3,31 @@ import {
   ArrowLeft,
   Camera,
   Download,
+  Image as ImageIcon,
+  Play,
   Search,
   Share2,
   Trash2,
   Users,
+  Video,
+  X,
 } from 'lucide-react';
-import { SavedMessageEntity } from '../types/saverly';
+import { LocalMediaItem, SavedMessageEntity } from '../types/saverly';
 import {
   exportNativeChatText,
   isNativeAndroid,
   shareNativeText,
 } from '../services/nativeBridge';
+import { downloadMediaItem, shareMediaItem } from '../utils/mediaStore';
+import { VideoPlayerModal } from './VideoPlayerModal';
 
 interface PesanScreenProps {
   messages: SavedMessageEntity[];
+  mediaItems: LocalMediaItem[];
   highlightedWords: string[];
   onClearConversations: (titles: string[]) => void;
   onDeleteThread: (conversationTitle: string, isGroup: boolean) => void;
+  onRefresh: () => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -123,6 +131,70 @@ function renderHighlightedMessage(
   });
 }
 
+function matchMediaItemForMessage(
+  msg: SavedMessageEntity,
+  mediaItems: LocalMediaItem[]
+): { media?: LocalMediaItem; type: 'PHOTO' | 'VIDEO' | 'STICKER' | null } {
+  const lower = msg.text.toLowerCase();
+  const isVideoMsg = /video|mp4|mkv|3gp|memutar video|mengirim video/i.test(lower);
+  const isStickerMsg = /stiker|sticker|webp/i.test(lower);
+  const isPhotoMsg = /foto|image|gambar|photo|mengirim foto|mengirim gambar/i.test(lower);
+
+  if (!isVideoMsg && !isStickerMsg && !isPhotoMsg) {
+    return { type: null };
+  }
+
+  // Find closest media item within 2 minutes (120,000 ms)
+  let bestMatch: LocalMediaItem | undefined;
+  let minDiff = 120000;
+
+  for (const item of mediaItems) {
+    const diff = Math.abs(item.lastModifiedMs - msg.timestamp);
+    if (diff <= minDiff) {
+      const isItemVideo = item.isVideo;
+      const isItemSticker = item.category === 'STICKER';
+      const isItemPhoto = !item.isVideo && item.category !== 'STICKER';
+
+      if (
+        (isVideoMsg && isItemVideo) ||
+        (isStickerMsg && isItemSticker) ||
+        (isPhotoMsg && isItemPhoto) ||
+        (!isVideoMsg && !isStickerMsg && !isPhotoMsg)
+      ) {
+        minDiff = diff;
+        bestMatch = item;
+      }
+    }
+  }
+
+  // Fallback: if exact category match wasn't found, find any media within 2 min
+  if (!bestMatch) {
+    for (const item of mediaItems) {
+      const diff = Math.abs(item.lastModifiedMs - msg.timestamp);
+      if (diff <= 60000) {
+        bestMatch = item;
+        break;
+      }
+    }
+  }
+
+  const mediaType: 'PHOTO' | 'VIDEO' | 'STICKER' | null = isVideoMsg
+    ? 'VIDEO'
+    : isStickerMsg
+      ? 'STICKER'
+      : isPhotoMsg
+        ? 'PHOTO'
+        : bestMatch
+          ? bestMatch.isVideo
+            ? 'VIDEO'
+            : bestMatch.category === 'STICKER'
+              ? 'STICKER'
+              : 'PHOTO'
+          : null;
+
+  return { media: bestMatch, type: mediaType };
+}
+
 const AvatarCircle: React.FC<{
   title: string;
   avatarUrl?: string;
@@ -160,14 +232,19 @@ const AvatarCircle: React.FC<{
 
 export const PesanScreen: React.FC<PesanScreenProps> = ({
   messages,
+  mediaItems,
   highlightedWords,
   onClearConversations,
   onDeleteThread,
+  onRefresh,
   onShowToast,
 }) => {
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<'ALL' | 'DELETED'>('ALL');
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
+  const [fullscreenMedia, setFullscreenMedia] = useState<LocalMediaItem | null>(null);
+  const [savedMediaIds, setSavedMediaIds] = useState<Record<string, boolean>>({});
+
   const messagesEndRef = useRef<HTMLDivElement>(null);
 
   const threads = useMemo(() => {
@@ -194,7 +271,7 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
       const avatarUrl = sortedNewest.find(
         (item) => item.avatarUrl && item.avatarUrl.trim().length > 0
       )?.avatarUrl;
-      const isMedia = /foto|video|media|image|gambar/i.test(latest.text);
+      const isMedia = /foto|video|media|image|gambar|stiker|sticker/i.test(latest.text);
       const hasDeleted = sortedNewest.some((i) => i.isDeleted);
 
       list.push({
@@ -304,6 +381,27 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
     }
   };
 
+  const handleSaveAllThreadMedia = async (thread: ConversationThread) => {
+    let savedCount = 0;
+    for (const m of thread.messages) {
+      const match = matchMediaItemForMessage(m, mediaItems);
+      if (match.media) {
+        try {
+          await downloadMediaItem(match.media);
+          setSavedMediaIds((prev) => ({ ...prev, [match.media!.id]: true }));
+          savedCount++;
+        } catch {
+          // ignore individual error
+        }
+      }
+    }
+    if (savedCount > 0) {
+      onShowToast(`Berhasil menyimpan ${savedCount} media dari ${thread.conversationTitle}`);
+    } else {
+      onShowToast('Tidak ada file media yang ditemukan untuk disimpan.');
+    }
+  };
+
   // Detail Chat / Detail Grup View
   if (selectedThread) {
     return (
@@ -346,6 +444,16 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
+              onClick={() => void handleSaveAllThreadMedia(selectedThread)}
+              aria-label="Simpan Semua Media"
+              title="Simpan Semua Media"
+              className="h-9 px-3 rounded-xl bg-white text-black font-bold text-xs flex items-center gap-1 hover:bg-neutral-200 cursor-pointer shadow whitespace-nowrap"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span className="hidden sm:inline">Simpan Semua</span>
+            </button>
+            <button
+              type="button"
               onClick={() => void handleShareThread(selectedThread)}
               aria-label="Bagikan chat"
               title="Share"
@@ -382,10 +490,12 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
         </div>
 
         {/* Message Bubbles (oldest -> newest) */}
-        <div className="flex-1 rounded-[16px] bg-[#050505] border border-[#1E1E1E] p-3 space-y-2.5">
+        <div className="flex-1 rounded-[16px] bg-[#050505] border border-[#1E1E1E] p-3 space-y-3">
           {selectedThread.messages.map((msg) => {
             const isAutoSelf = msg.sender === 'Anda (Auto Response)';
             const timeStr = formatIndonesianTimestamp(msg.timestamp);
+            const { media, type: mediaType } = matchMediaItemForMessage(msg, mediaItems);
+            const isSaved = media ? Boolean(savedMediaIds[media.id]) : false;
 
             return (
               <div
@@ -393,21 +503,147 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
                 className={`flex ${isAutoSelf ? 'justify-end' : 'justify-start'}`}
               >
                 <div
-                  className={`max-w-[85%] md:max-w-[72%] px-3.5 py-2.5 rounded-2xl border ${
-                    isAutoSelf
-                      ? 'bg-[#1A1A1A] border-[#333333] rounded-tr-sm'
-                      : 'bg-[#0D0D0D] border-[#222222] rounded-tl-sm'
+                  className={`max-w-[85%] md:max-w-[72%] p-3 rounded-2xl border ${
+                    mediaType === 'STICKER'
+                      ? 'bg-transparent border-none p-1 shadow-none'
+                      : isAutoSelf
+                        ? 'bg-[#1A1A1A] border-[#333333] rounded-tr-sm'
+                        : 'bg-[#0D0D0D] border-[#222222] rounded-tl-sm'
                   }`}
                 >
-                  {selectedThread.isGroup && !isAutoSelf && (
-                    <p className="text-[11px] font-bold text-[#FF6B00] mb-0.5 break-words">
+                  {selectedThread.isGroup && !isAutoSelf && mediaType !== 'STICKER' && (
+                    <p className="text-[11px] font-bold text-[#FF6B00] mb-1 break-words">
                       {msg.sender}
                     </p>
                   )}
 
-                  <p className="text-[13px] text-white leading-relaxed whitespace-pre-wrap break-words">
-                    {renderHighlightedMessage(msg.text, highlightedWords)}
-                  </p>
+                  {/* Media Rendering */}
+                  {mediaType === 'PHOTO' && media ? (
+                    <div className="space-y-1.5">
+                      <div
+                        onClick={() => setFullscreenMedia(media)}
+                        className="relative rounded-xl overflow-hidden bg-[#121212] border border-[#262626] max-h-[320px] cursor-pointer group"
+                      >
+                        <img
+                          src={media.dataUrl}
+                          alt={media.name}
+                          className="w-full h-auto max-h-[300px] object-cover rounded-xl"
+                        />
+                        <div className="absolute top-2 right-2">
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              const msgRes = await downloadMediaItem(media);
+                              setSavedMediaIds((prev) => ({ ...prev, [media.id]: true }));
+                              onShowToast(msgRes);
+                            }}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 shadow-md ${
+                              isSaved ? 'bg-emerald-600 text-white' : 'bg-black/70 backdrop-blur-sm text-white hover:bg-black/90'
+                            }`}
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>{isSaved ? 'Tersimpan' : 'Simpan'}</span>
+                          </button>
+                        </div>
+                      </div>
+                      {msg.text && (
+                        <p className="text-[13px] text-white leading-relaxed whitespace-pre-wrap break-words">
+                          {renderHighlightedMessage(msg.text, highlightedWords)}
+                        </p>
+                      )}
+                    </div>
+                  ) : mediaType === 'VIDEO' && media ? (
+                    <div className="space-y-1.5">
+                      <div
+                        onClick={() => setFullscreenMedia(media)}
+                        className="relative rounded-xl overflow-hidden bg-[#121212] border border-[#262626] aspect-video cursor-pointer group"
+                      >
+                        <video
+                          src={media.dataUrl}
+                          muted
+                          playsInline
+                          className="w-full h-full object-cover"
+                        />
+                        <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                          <div className="w-10 h-10 rounded-full bg-black/75 border border-white/30 flex items-center justify-center text-white">
+                            <Play className="w-4 h-4 fill-white ml-0.5" />
+                          </div>
+                        </div>
+                        <div className="absolute top-2 right-2">
+                          <button
+                            type="button"
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              const msgRes = await downloadMediaItem(media);
+                              setSavedMediaIds((prev) => ({ ...prev, [media.id]: true }));
+                              onShowToast(msgRes);
+                            }}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 shadow-md ${
+                              isSaved ? 'bg-emerald-600 text-white' : 'bg-black/70 backdrop-blur-sm text-white hover:bg-black/90'
+                            }`}
+                          >
+                            <Download className="w-3 h-3" />
+                            <span>{isSaved ? 'Tersimpan' : 'Simpan'}</span>
+                          </button>
+                        </div>
+                      </div>
+                      {msg.text && (
+                        <p className="text-[13px] text-white leading-relaxed whitespace-pre-wrap break-words">
+                          {renderHighlightedMessage(msg.text, highlightedWords)}
+                        </p>
+                      )}
+                    </div>
+                  ) : mediaType === 'STICKER' && media ? (
+                    <div className="relative group p-1">
+                      <div
+                        onClick={() => setFullscreenMedia(media)}
+                        className="w-36 h-36 md:w-44 md:h-44 cursor-pointer flex items-center justify-center"
+                      >
+                        <img
+                          src={media.dataUrl}
+                          alt={media.name}
+                          className="w-full h-full object-contain drop-shadow-md"
+                        />
+                      </div>
+                      <div className="absolute bottom-0 right-0 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const msgRes = await downloadMediaItem(media);
+                            setSavedMediaIds((prev) => ({ ...prev, [media.id]: true }));
+                            onShowToast(msgRes);
+                          }}
+                          className="px-2 py-1 rounded-lg bg-black/80 text-white text-[10px] font-bold flex items-center gap-1 shadow"
+                        >
+                          <Download className="w-3 h-3" />
+                          <span>Simpan</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : mediaType ? (
+                    // Media expected but file not found -> Fallback placeholder
+                    <div className="rounded-xl bg-[#141414] border border-[#262626] p-3 flex items-center gap-3">
+                      <div className="w-9 h-9 rounded-lg bg-[#222222] flex items-center justify-center text-[#888888] shrink-0">
+                        {mediaType === 'VIDEO' ? <Video className="w-4 h-4" /> : <ImageIcon className="w-4 h-4" />}
+                      </div>
+                      <div className="flex-1 min-w-0">
+                        <p className="text-xs font-semibold text-white">Ketuk untuk memuat media</p>
+                        <p className="text-[10px] text-[#888888]">File belum terpindai di folder</p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={onRefresh}
+                        className="h-8 px-2.5 rounded-lg bg-white text-black font-bold text-[10px] hover:bg-neutral-200 cursor-pointer shrink-0"
+                      >
+                        Refresh
+                      </button>
+                    </div>
+                  ) : (
+                    <p className="text-[13px] text-white leading-relaxed whitespace-pre-wrap break-words">
+                      {renderHighlightedMessage(msg.text, highlightedWords)}
+                    </p>
+                  )}
 
                   <div className="mt-1 flex items-center justify-end gap-2">
                     {msg.isDeleted && (
@@ -563,6 +799,75 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
           })}
         </div>
       )}
+
+      {/* Fullscreen Media Lightbox */}
+      {fullscreenMedia && fullscreenMedia.isVideo && (
+        <VideoPlayerModal
+          item={fullscreenMedia}
+          onClose={() => setFullscreenMedia(null)}
+          onShowToast={onShowToast}
+        />
+      )}
+
+      {fullscreenMedia && !fullscreenMedia.isVideo && (
+        <div className="fixed inset-0 z-50 bg-black/95 flex flex-col justify-between p-4">
+          <div className="flex items-center justify-between border-b border-[#222222] pb-3">
+            <div className="min-w-0">
+              <p className="text-sm font-bold text-white truncate">
+                {fullscreenMedia.name}
+              </p>
+              <p className="text-[11px] font-mono text-[#888888]">
+                {formatIndonesianTimestamp(fullscreenMedia.lastModifiedMs)} · {Math.round(fullscreenMedia.sizeBytes / 1024)} KB
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFullscreenMedia(null)}
+              aria-label="Tutup"
+              className="w-10 h-10 rounded-full bg-[#121212] border border-[#262626] flex items-center justify-center text-white hover:bg-[#181818] cursor-pointer"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+
+          <div className="flex-1 flex items-center justify-center overflow-hidden my-4">
+            <img
+              src={fullscreenMedia.dataUrl}
+              alt={fullscreenMedia.name}
+              className="max-h-full max-w-full object-contain rounded-xl"
+            />
+          </div>
+
+          <div className="w-full max-w-lg mx-auto grid grid-cols-2 gap-3 pt-2">
+            <button
+              type="button"
+              onClick={async () => {
+                const msg = await downloadMediaItem(fullscreenMedia);
+                setSavedMediaIds((prev) => ({ ...prev, [fullscreenMedia.id]: true }));
+                onShowToast(msg);
+              }}
+              className="h-12 rounded-xl bg-white text-black font-bold text-xs flex items-center justify-center gap-2 hover:bg-neutral-200 cursor-pointer shadow-lg whitespace-nowrap"
+            >
+              <Download className="w-4 h-4" />
+              <span>SIMPAN</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={async () => {
+                const res = await shareMediaItem(fullscreenMedia);
+                onShowToast(res.message);
+              }}
+              className="h-12 rounded-xl bg-[#121212] border border-[#262626] text-white font-bold text-xs flex items-center justify-center gap-2 hover:bg-[#1a1a1a] cursor-pointer shadow-lg whitespace-nowrap"
+            >
+              <Share2 className="w-4 h-4" />
+              <span>BAGIKAN</span>
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
+export default PesanScreen;

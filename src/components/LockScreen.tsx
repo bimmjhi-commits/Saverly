@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import {
   AlertTriangle,
   Clock,
@@ -57,14 +57,12 @@ export const LockScreen: React.FC<LockScreenProps> = ({
   const [bioFailCount, setBioFailCount] = useState(0);
   const [bioLockedOut, setBioLockedOut] = useState(false);
   const [checking, setChecking] = useState(false);
+  const [isBiometricShown, setIsBiometricShown] = useState(false);
 
   // 3-layer Lupa PIN overlay state
   const [forgotLayer, setForgotLayer] = useState<0 | 1 | 2 | 3>(0);
   const [confirmHapusInput, setConfirmHapusInput] = useState('');
   const [wiping, setWiping] = useState(false);
-
-  const autoPromptedRef = useRef(false);
-  const prevCooldownRef = useRef(cooldownSec);
 
   const isPin4 = settings.lockMethod === 'PIN4';
   const isPin6 = settings.lockMethod === 'PIN6';
@@ -95,18 +93,27 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     return () => window.clearInterval(timer);
   }, [lockUntilMs]);
 
-  // Clear temporary cooldown message once timer hits 0 (do NOT reset failCount)
   useEffect(() => {
-    if (prevCooldownRef.current > 0 && cooldownSec === 0) {
+    if (cooldownSec === 0 && errorMsg && errorMsg.includes('Terkunci')) {
       setErrorMsg(null);
       setInput('');
     }
-    prevCooldownRef.current = cooldownSec;
-  }, [cooldownSec]);
+  }, [cooldownSec, errorMsg]);
 
   const triggerBiometric = useCallback(async () => {
-    if (bioLockedOut || !settings.biometricEnabled || isCooldownLocked) return;
+    if (
+      !settings.biometricEnabled ||
+      !bioAvailable ||
+      bioLockedOut ||
+      isCooldownLocked ||
+      isBiometricShown
+    ) {
+      return;
+    }
+
+    setIsBiometricShown(true);
     setErrorMsg(null);
+
     const res = await verifyBiometricPrompt();
     if (res.ok) {
       resetPinAttemptState();
@@ -120,60 +127,60 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     if (res.lockedOut || nextFails >= 3) {
       setBioLockedOut(true);
       setErrorMsg(
-        'Sidik jari gagal 3x. Sidik jari dinonaktifkan sementara — silakan masukkan PIN atau Password sebagai cadangan.'
+        'Sidik jari gagal 3x. Silakan masukkan PIN atau Password sebagai cadangan.'
       );
-    } else if (res.error) {
+    } else if (res.error && !res.error.toLowerCase().includes('batal')) {
       setErrorMsg(res.error);
     }
   }, [
-    bioFailCount,
+    settings.biometricEnabled,
+    bioAvailable,
     bioLockedOut,
     isCooldownLocked,
+    isBiometricShown,
+    bioFailCount,
     onUnlocked,
-    settings.biometricEnabled,
   ]);
 
+  // Automatically trigger biometric on mount / onResume / focus
   useEffect(() => {
     let active = true;
     (async () => {
-      if (!settings.biometricEnabled) return;
+      if (!settings.biometricEnabled || isCooldownLocked) return;
       const detail = await getBiometricAvailabilityDetail();
       if (!active) return;
       setBioAvailable(detail.available);
-      if (
-        detail.available &&
-        settings.biometricAutoPrompt &&
-        !autoPromptedRef.current &&
-        !isCooldownLocked
-      ) {
-        autoPromptedRef.current = true;
-        const res = await verifyBiometricPrompt();
-        if (!active) return;
-        if (res.ok) {
-          resetPinAttemptState();
-          onUnlocked();
-        } else {
-          const fails = Math.max(res.failedAttempts ?? 0, res.lockedOut ? 3 : 0);
-          if (fails > 0) setBioFailCount(fails);
-          if (res.lockedOut || fails >= 3) {
-            setBioLockedOut(true);
-            setErrorMsg(
-              'Sidik jari gagal 3x. Sidik jari dinonaktifkan sementara — silakan masukkan PIN atau Password sebagai cadangan.'
-            );
-          } else if (res.error) {
-            setErrorMsg(res.error);
-          }
-        }
+
+      if (detail.available && !isBiometricShown) {
+        await triggerBiometric();
       }
     })();
+
+    const handleResume = () => {
+      if (
+        settings.biometricEnabled &&
+        !isBiometricShown &&
+        !isCooldownLocked &&
+        !bioLockedOut
+      ) {
+        void triggerBiometric();
+      }
+    };
+
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+
     return () => {
       active = false;
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
     };
   }, [
-    isCooldownLocked,
-    onUnlocked,
-    settings.biometricAutoPrompt,
     settings.biometricEnabled,
+    isCooldownLocked,
+    isBiometricShown,
+    bioLockedOut,
+    triggerBiometric,
   ]);
 
   const applyWrongAttempt = (isPinMode: boolean) => {
@@ -525,3 +532,5 @@ export const LockScreen: React.FC<LockScreenProps> = ({
     </div>
   );
 };
+
+export default LockScreen;

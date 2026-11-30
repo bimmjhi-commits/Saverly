@@ -819,6 +819,7 @@ export function App() {
           {activeTab === 'PESAN' && (
             <PesanScreen
               messages={filteredMessages}
+              mediaItems={mediaItems}
               highlightedWords={settings.highlightedWords}
               onClearConversations={(titles) => {
                 if (isNativeAndroid()) {
@@ -855,6 +856,7 @@ export function App() {
                   )
                 );
               }}
+              onRefresh={refreshMedia}
               onShowToast={showToast}
             />
           )}

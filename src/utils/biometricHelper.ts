@@ -108,7 +108,7 @@ export async function verifyBiometricPrompt(): Promise<{
     return authenticateNativeBiometric({
       title: 'SAVERLY LOCK',
       subtitle: 'Sentuh sensor sidik jari untuk membuka aplikasi',
-      negativeText: 'Gunakan PIN / Password',
+      negativeText: 'Gunakan PIN',
     });
   }
 
