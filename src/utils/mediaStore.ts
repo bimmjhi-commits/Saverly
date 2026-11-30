@@ -1,4 +1,8 @@
 import { LocalMediaItem } from '../types/saverly';
+import {
+  saveNativeMediaToSaverly,
+  shareNativeMediaItem,
+} from '../services/nativeBridge';
 
 const DB_NAME = 'saverly_media_db';
 const STORE_NAME = 'media_items';
@@ -34,6 +38,9 @@ export async function loadAllMediaItems(): Promise<LocalMediaItem[]> {
         resolve(items.sort((a, b) => b.lastModifiedMs - a.lastModifiedMs));
       };
       req.onerror = () => reject(req.error);
+      tx.oncomplete = () => db.close();
+      tx.onerror = () => db.close();
+      tx.onabort = () => db.close();
     });
   } catch {
     return [];
@@ -48,8 +55,18 @@ export async function saveMediaItemsToDb(items: LocalMediaItem[]): Promise<void>
     for (const item of items) {
       store.put(item);
     }
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
+    tx.oncomplete = () => {
+      db.close();
+      resolve();
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error);
+    };
+    tx.onabort = () => {
+      db.close();
+      reject(tx.error ?? new Error('Transaksi dibatalkan'));
+    };
   });
 }
 
@@ -62,6 +79,115 @@ function readFileAsDataUrl(file: File): Promise<string> {
   });
 }
 
+function extractVideoDuration(dataUrl: string): Promise<number | undefined> {
+  if (typeof document === 'undefined') return Promise.resolve(undefined);
+  return new Promise((resolve) => {
+    const video = document.createElement('video');
+    video.preload = 'metadata';
+    video.muted = true;
+
+    let settled = false;
+    const finish = (val: number | undefined) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      video.onloadedmetadata = null;
+      video.onerror = null;
+      video.removeAttribute('src');
+      video.load();
+      resolve(val);
+    };
+
+    const timer = window.setTimeout(() => finish(undefined), 2500);
+    video.onloadedmetadata = () => {
+      const dur = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : undefined;
+      finish(dur);
+    };
+    video.onerror = () => finish(undefined);
+    video.src = dataUrl;
+  });
+}
+
+function detectMediaCategory(
+  file: File,
+  relPath: string
+): LocalMediaItem['category'] | null {
+  const lower = file.name.toLowerCase();
+  const mime = file.type.toLowerCase();
+  const pathLower = relPath.toLowerCase();
+
+  if (mime.includes('gif') || lower.endsWith('.gif')) return 'GIF';
+  if (
+    mime.includes('webp') ||
+    lower.endsWith('.webp') ||
+    pathLower.includes('sticker')
+  ) {
+    return 'STICKER';
+  }
+  if (
+    mime.startsWith('video/') ||
+    lower.endsWith('.mp4') ||
+    lower.endsWith('.3gp') ||
+    lower.endsWith('.mkv') ||
+    lower.endsWith('.webm')
+  ) {
+    return 'VIDEO';
+  }
+  if (
+    mime.includes('ogg') ||
+    lower.endsWith('.opus') ||
+    lower.endsWith('.oga') ||
+    lower.endsWith('.ogg') ||
+    pathLower.includes('voice notes')
+  ) {
+    return 'VOICE';
+  }
+  if (
+    mime.startsWith('audio/') ||
+    lower.endsWith('.mp3') ||
+    lower.endsWith('.m4a') ||
+    lower.endsWith('.aac') ||
+    lower.endsWith('.wav')
+  ) {
+    return 'AUDIO';
+  }
+  if (
+    mime.includes('pdf') ||
+    mime.includes('document') ||
+    mime.includes('msword') ||
+    mime.includes('spreadsheet') ||
+    mime.includes('presentation') ||
+    mime.startsWith('text/') ||
+    lower.endsWith('.pdf') ||
+    lower.endsWith('.doc') ||
+    lower.endsWith('.docx') ||
+    lower.endsWith('.txt') ||
+    lower.endsWith('.xls') ||
+    lower.endsWith('.xlsx') ||
+    lower.endsWith('.ppt') ||
+    lower.endsWith('.pptx') ||
+    pathLower.includes('documents')
+  ) {
+    return 'DOC';
+  }
+  if (
+    pathLower.includes('profile photos') ||
+    pathLower.includes('avatar') ||
+    lower.includes('profile')
+  ) {
+    return 'PROFILE';
+  }
+  if (
+    mime.startsWith('image/') ||
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg') ||
+    lower.endsWith('.png')
+  ) {
+    return 'PHOTO';
+  }
+  return null;
+}
+
 export async function ingestSelectedFiles(
   fileList: FileList | File[],
   forceStatus?: boolean
@@ -71,27 +197,16 @@ export async function ingestSelectedFiles(
 
   for (const file of files) {
     if (file.name.startsWith('.')) continue;
-    const lower = file.name.toLowerCase();
-    const isVideo =
-      file.type.startsWith('video/') ||
-      lower.endsWith('.mp4') ||
-      lower.endsWith('.3gp') ||
-      lower.endsWith('.mkv') ||
-      lower.endsWith('.webm');
-    const isImage =
-      file.type.startsWith('image/') ||
-      lower.endsWith('.jpg') ||
-      lower.endsWith('.jpeg') ||
-      lower.endsWith('.png') ||
-      lower.endsWith('.webp');
-
-    if (!isVideo && !isImage) continue;
-
     const relPath = (file as File & { webkitRelativePath?: string }).webkitRelativePath ?? '';
+    const category = detectMediaCategory(file, relPath);
+    if (!category) continue;
+
+    const isVideo = category === 'VIDEO';
     const isStatus =
       forceStatus ?? relPath.toLowerCase().includes('.statuses');
 
     const dataUrl = await readFileAsDataUrl(file);
+    const durationSec = isVideo ? await extractVideoDuration(dataUrl) : undefined;
     const id = `${isStatus ? 'status' : 'media'}_${file.name}_${file.size}_${file.lastModified}`;
     results.push({
       id,
@@ -100,6 +215,8 @@ export async function ingestSelectedFiles(
       mimeType: file.type || (isVideo ? 'video/mp4' : 'image/jpeg'),
       isVideo,
       isStatus,
+      category,
+      durationSec,
       sizeBytes: file.size,
       lastModifiedMs: file.lastModified || Date.now(),
     });
@@ -111,7 +228,39 @@ export async function ingestSelectedFiles(
   return loadAllMediaItems();
 }
 
-export function downloadMediaItem(item: LocalMediaItem): string {
+export async function saveCreatedSticker(
+  name: string,
+  dataUrl: string,
+  mimeType: string
+): Promise<LocalMediaItem[]> {
+  const now = Date.now();
+  const base64Part = dataUrl.split(',')[1] || '';
+  const sizeBytes = Math.round((base64Part.length * 3) / 4);
+  const stickerItem: LocalMediaItem = {
+    id: `sticker_${now}_${Math.floor(Math.random() * 1000)}`,
+    name,
+    dataUrl,
+    mimeType,
+    isVideo: false,
+    isStatus: false,
+    category: 'STICKER',
+    sizeBytes,
+    lastModifiedMs: now,
+  };
+  await saveMediaItemsToDb([stickerItem]);
+  return loadAllMediaItems();
+}
+
+export async function downloadMediaItem(item: LocalMediaItem): Promise<string> {
+  try {
+    const nativeMsg = await saveNativeMediaToSaverly(item);
+    if (nativeMsg) {
+      return nativeMsg;
+    }
+  } catch {
+    return 'Gagal menyimpan ke folder Saverly.';
+  }
+
   const targetName = `SAVERLY_${Date.now()}_${item.name}`;
   const a = document.createElement('a');
   a.href = item.dataUrl;
@@ -124,6 +273,10 @@ export function downloadMediaItem(item: LocalMediaItem): string {
 
 export async function shareMediaItem(item: LocalMediaItem): Promise<{ ok: boolean; message: string }> {
   try {
+    if (await shareNativeMediaItem(item)) {
+      return { ok: true, message: 'Membuka menu bagikan...' };
+    }
+
     const res = await fetch(item.dataUrl);
     const blob = await res.blob();
     const file = new File([blob], item.name, { type: item.mimeType });
@@ -140,7 +293,7 @@ export async function shareMediaItem(item: LocalMediaItem): Promise<{ ok: boolea
       return { ok: true, message: 'Media dibagikan.' };
     }
 
-    downloadMediaItem(item);
+    await downloadMediaItem(item);
     return {
       ok: true,
       message: 'Share API tidak didukung; media diunduh ke perangkat.',

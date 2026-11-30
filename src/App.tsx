@@ -35,9 +35,30 @@ import {
   processNotificationEvent,
   triggerWebNotification,
 } from './services/notificationProcessor';
-import { ingestSelectedFiles, loadAllMediaItems } from './utils/mediaStore';
+import {
+  ingestSelectedFiles,
+  loadAllMediaItems,
+  saveCreatedSticker,
+} from './utils/mediaStore';
+import {
+  clearNativeAllLogs,
+  clearNativeAllMessages,
+  clearNativeConversations,
+  fetchNativeMessages,
+  getNativePermissionsStatus,
+  isNativeAndroid,
+  openNativeNotificationSettings,
+  requestNativeAllFilesAccess,
+  requestNativePostNotifications,
+  saveNativeSticker,
+  scanNativeMediaAndStatuses,
+  setNativeForegroundService,
+  subscribeNativeNotifications,
+  syncNativeSettings,
+} from './services/nativeBridge';
 import { LockScreen } from './components/LockScreen';
 import { BerandaScreen } from './components/BerandaScreen';
+import { StatusScreen } from './components/StatusScreen';
 import { PesanScreen } from './components/PesanScreen';
 import { MediaGalleryScreen } from './components/MediaGalleryScreen';
 import { PengaturanScreen } from './components/PengaturanScreen';
@@ -112,13 +133,78 @@ export function App() {
       setMediaItems([]);
       return;
     }
+    if (isNativeAndroid()) {
+      const nativeItems = await scanNativeMediaAndStatuses();
+      if (nativeItems) {
+        setMediaItems(nativeItems);
+        return;
+      }
+    }
     const loaded = await loadAllMediaItems();
     setMediaItems(loaded);
   }, [settings.mediaFolderAccess]);
 
+  const syncFromNativeAndroid = useCallback(async () => {
+    if (!isNativeAndroid()) return;
+    const [permStatus, nativeData] = await Promise.all([
+      getNativePermissionsStatus(),
+      fetchNativeMessages(),
+    ]);
+    if (permStatus) {
+      updateSettings((prev) => {
+        if (
+          prev.listenerEnabled === permStatus.notificationListener &&
+          prev.mediaPermGranted === permStatus.allFilesAccess
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          listenerEnabled: permStatus.notificationListener,
+          mediaPermGranted: permStatus.allFilesAccess,
+        };
+      });
+      setBrowserNotifPermission(
+        permStatus.postNotifications ? 'granted' : 'default'
+      );
+    }
+    if (nativeData) {
+      setMessages(persistMessages(nativeData.messages));
+      setActivityLogs(persistActivityLogs(nativeData.logs));
+    }
+    await refreshMedia();
+  }, [refreshMedia, updateSettings]);
+
   useEffect(() => {
     refreshMedia();
   }, [refreshMedia]);
+
+  useEffect(() => {
+    void syncNativeSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    if (!isNativeAndroid()) return;
+    void syncFromNativeAndroid();
+
+    const handleResume = () => {
+      void syncFromNativeAndroid();
+    };
+    window.addEventListener('focus', handleResume);
+    document.addEventListener('visibilitychange', handleResume);
+
+    const listenerPromise = subscribeNativeNotifications(() => {
+      void syncFromNativeAndroid();
+    });
+
+    return () => {
+      window.removeEventListener('focus', handleResume);
+      document.removeEventListener('visibilitychange', handleResume);
+      if (listenerPromise) {
+        void listenerPromise.then((handle) => handle.remove());
+      }
+    };
+  }, [syncFromNativeAndroid]);
 
   // Auto-delete old messages when enabled
   useEffect(() => {
@@ -132,6 +218,13 @@ export function App() {
   }, [settings.autoDeleteOld, settings.autoDeleteDays]);
 
   const handleRequestBrowserNotif = async () => {
+    if (isNativeAndroid()) {
+      await requestNativePostNotifications();
+      setTimeout(() => {
+        void syncFromNativeAndroid();
+      }, 600);
+      return;
+    }
     if (typeof window === 'undefined' || !('Notification' in window)) {
       showToast('Browser tidak mendukung Web Notifications.');
       return;
@@ -166,6 +259,23 @@ export function App() {
       showToast('Media lokal berhasil dimuat ke SAVERLY.');
     } catch {
       showToast('Gagal membaca file media.');
+    }
+  };
+
+  const handleSaveSticker = async (
+    name: string,
+    dataUrl: string,
+    mimeType: string
+  ) => {
+    if (isNativeAndroid()) {
+      await saveNativeSticker(name, dataUrl);
+      await refreshMedia();
+      return;
+    }
+    const updated = await saveCreatedSticker(name, dataUrl, mimeType);
+    updateSettings((prev) => ({ ...prev, mediaPermGranted: true }));
+    if (settings.mediaFolderAccess) {
+      setMediaItems(updated);
     }
   };
 
@@ -289,6 +399,9 @@ export function App() {
           onClose={() => setShowSettings(false)}
           onUpdateSettings={updateSettings}
           onToggleForegroundService={(enabled) => {
+            if (isNativeAndroid()) {
+              void setNativeForegroundService(enabled);
+            }
             updateSettings((prev) => ({
               ...prev,
               foregroundServiceEnabled: enabled,
@@ -307,9 +420,15 @@ export function App() {
             setSettings(loadSettings());
           }}
           onDeleteAllMessages={() => {
+            if (isNativeAndroid()) {
+              void clearNativeAllMessages();
+            }
             setMessages(persistMessages([]));
           }}
           onDeleteAllLogs={() => {
+            if (isNativeAndroid()) {
+              void clearNativeAllLogs();
+            }
             setActivityLogs(persistActivityLogs([]));
           }}
           onShowToast={showToast}
@@ -394,11 +513,26 @@ export function App() {
                 updateSettings((prev) => ({ ...prev, sourcePackage: pkg }))
               }
               onOpenSettings={() => setShowSettings(true)}
-              onOpenNotifCaptureModal={() => setShowCaptureModal(true)}
+              onOpenNotifCaptureModal={() => {
+                if (isNativeAndroid() && !settings.listenerEnabled) {
+                  void openNativeNotificationSettings();
+                } else {
+                  setShowCaptureModal(true);
+                }
+              }}
               onRequestBrowserNotif={handleRequestBrowserNotif}
-              onRequestMediaAccess={() => mediaPickerRef.current?.click()}
+              onRequestMediaAccess={() => {
+                if (isNativeAndroid() && !settings.mediaPermGranted) {
+                  void requestNativeAllFilesAccess();
+                } else {
+                  mediaPickerRef.current?.click();
+                }
+              }}
               onToggleForegroundService={() => {
                 const next = !settings.foregroundServiceEnabled;
+                if (isNativeAndroid()) {
+                  void setNativeForegroundService(next);
+                }
                 updateSettings((prev) => ({
                   ...prev,
                   foregroundServiceEnabled: next,
@@ -413,14 +547,10 @@ export function App() {
           )}
 
           {activeTab === 'STATUS' && (
-            <MediaGalleryScreen
-              title="Status"
-              emptyTitle="Belum ada status ditemukan"
-              emptySubtitle="Pilih file status WhatsApp (.Statuses) lalu ketuk muat ulang untuk menampilkannya di sini."
+            <StatusScreen
               items={statusItems}
               mediaPermGranted={settings.mediaPermGranted}
               mediaFolderEnabled={settings.mediaFolderAccess}
-              isStatusTab
               onFilesSelected={handleFilesSelected}
               onRefresh={refreshMedia}
               onShowToast={showToast}
@@ -430,9 +560,14 @@ export function App() {
           {activeTab === 'PESAN' && (
             <PesanScreen
               messages={filteredMessages}
-              onDeleteMessage={(id) => {
+              highlightedWords={settings.highlightedWords}
+              onClearConversations={(senders) => {
+                if (isNativeAndroid()) {
+                  void clearNativeConversations(senders);
+                }
+                const senderSet = new Set(senders);
                 setMessages((prev) =>
-                  persistMessages(prev.filter((m) => m.id !== id))
+                  persistMessages(prev.filter((m) => !senderSet.has(m.sender)))
                 );
               }}
               onShowToast={showToast}
@@ -441,13 +576,13 @@ export function App() {
 
           {activeTab === 'MEDIA' && (
             <MediaGalleryScreen
-              title="Media"
               emptyTitle="Belum ada media tersimpan"
               emptySubtitle="Pilih foto dan video WhatsApp dari perangkat untuk menyimpannya di brankas media lokal."
               items={mediaItems}
               mediaPermGranted={settings.mediaPermGranted}
               mediaFolderEnabled={settings.mediaFolderAccess}
               onFilesSelected={handleFilesSelected}
+              onSaveSticker={handleSaveSticker}
               onRefresh={refreshMedia}
               onShowToast={showToast}
             />

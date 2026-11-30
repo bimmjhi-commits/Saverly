@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Saverly</string>
+    <string name="title_activity_main">Saverly</string>
+    <string name="package_name">com.saverly.app</string>
+    <string name="custom_url_scheme">com.saverly.app</string>
+</resources>

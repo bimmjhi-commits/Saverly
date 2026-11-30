@@ -11,6 +11,10 @@ import {
   enrollBiometricCredential,
   isBiometricAvailable,
 } from '../utils/biometricHelper';
+import {
+  isNativeAndroid,
+  requestNativeAllFilesAccess,
+} from '../services/nativeBridge';
 
 type SettingsDialogType =
   | 'NONE'
@@ -93,9 +97,9 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
           />
         </section>
 
-        {/* KEAMANAN & FITUR */}
+        {/* KEAMANAN */}
         <section className="space-y-2.5">
-          <SectionTitle text="KEAMANAN & FITUR" />
+          <SectionTitle text="KEAMANAN" />
           <ActionCard
             icon={<Lock className="w-[19px] h-[19px]" />}
             title="KUNCI APLIKASI (PIN / SIDIK JARI)"
@@ -108,16 +112,23 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
             }
             onClick={() => setActiveDialog('APP_LOCK')}
           />
+        </section>
+
+        {/* KATA KUNCI */}
+        <section className="space-y-2.5">
+          <SectionTitle text="KATA KUNCI" />
           <ActionCard
             icon={<Highlighter className="w-[19px] h-[19px]" />}
-            title="SOROT KATA"
+            title="Sorot Kata"
             subtitle={`${settings.highlightedWords.length} kata disorot`}
             onClick={() => setActiveDialog('HIGHLIGHT_WORDS')}
           />
           <ActionCard
             icon={<BellRing className="w-[19px] h-[19px]" />}
-            title="NOTIFIKASI KATA KUNCI"
-            subtitle={`${settings.keywordNotifications.length} kata kunci aktif`}
+            title="Notifikasi Kata Kunci"
+            subtitle={`${settings.keywordNotifications.length} kata kunci aktif${
+              settings.keywordVibrationEnabled ? ' · Getar aktif' : ''
+            }`}
             onClick={() => setActiveDialog('KEYWORD_NOTIFS')}
           />
         </section>
@@ -180,13 +191,50 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
             }
           />
 
+          <ToggleCard
+            title="Auto SV (Auto View & Save Status)"
+            checked={settings.autoStatusViewEnabled}
+            onChange={(checked) =>
+              onUpdateSettings((prev) => ({
+                ...prev,
+                autoStatusViewEnabled: checked,
+              }))
+            }
+          />
+
+          <ToggleCard
+            title="Simpan Stiker WhatsApp"
+            checked={settings.stickerSavingEnabled}
+            onChange={(checked) =>
+              onUpdateSettings((prev) => ({
+                ...prev,
+                stickerSavingEnabled: checked,
+              }))
+            }
+          />
+
+          <ToggleCard
+            title="Auto Response (Balasan Otomatis)"
+            checked={settings.autoResponseEnabled}
+            onChange={(checked) =>
+              onUpdateSettings((prev) => ({
+                ...prev,
+                autoResponseEnabled: checked,
+              }))
+            }
+          />
+
           <ActionCard
             icon={<FolderPlus className="w-[19px] h-[19px]" />}
             title="IZINKAN AKSES SEMUA FILE"
             subtitle="MANAGE_EXTERNAL_STORAGE & scan folder .Statuses"
             onClick={() => {
-              onUpdateSettings((prev) => ({ ...prev, mediaPermGranted: true }));
-              onShowToast('Akses semua file diizinkan (MANAGE_EXTERNAL_STORAGE).');
+              if (isNativeAndroid()) {
+                void requestNativeAllFilesAccess();
+              } else {
+                onUpdateSettings((prev) => ({ ...prev, mediaPermGranted: true }));
+                onShowToast('Akses semua file diizinkan (MANAGE_EXTERNAL_STORAGE).');
+              }
             }}
           />
         </section>
@@ -282,6 +330,15 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
           title="Notifikasi Kata Kunci"
           hint="Masukkan kata pemicu notifikasi..."
           words={settings.keywordNotifications}
+          extraToggle={{
+            label: 'Getar saat kata kunci muncul',
+            checked: settings.keywordVibrationEnabled,
+            onChange: (checked) =>
+              onUpdateSettings((prev) => ({
+                ...prev,
+                keywordVibrationEnabled: checked,
+              })),
+          }}
           onAdd={(w) =>
             onUpdateSettings((prev) => ({
               ...prev,
@@ -571,10 +628,15 @@ const WordListDialog: React.FC<{
   title: string;
   hint: string;
   words: string[];
+  extraToggle?: {
+    label: string;
+    checked: boolean;
+    onChange: (checked: boolean) => void;
+  };
   onAdd: (word: string) => void;
   onRemove: (word: string) => void;
   onDismiss: () => void;
-}> = ({ title, hint, words, onAdd, onRemove, onDismiss }) => {
+}> = ({ title, hint, words, extraToggle, onAdd, onRemove, onDismiss }) => {
   const [input, setInput] = useState('');
 
   const handleAdd = (e: React.FormEvent) => {
@@ -590,6 +652,18 @@ const WordListDialog: React.FC<{
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
       <div className="w-full max-w-sm rounded-[20px] bg-[#121212] border border-[#262626] p-5 space-y-4">
         <h2 className="text-lg font-bold text-white">{title}</h2>
+
+        {extraToggle && (
+          <div className="rounded-[12px] bg-[#0A0A0A] border border-[#262626] px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <span className="text-xs font-medium text-white">
+              {extraToggle.label}
+            </span>
+            <SwitchControl
+              checked={extraToggle.checked}
+              onChange={extraToggle.onChange}
+            />
+          </div>
+        )}
 
         <form onSubmit={handleAdd} className="flex items-center gap-2">
           <input

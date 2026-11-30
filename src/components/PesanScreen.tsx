@@ -4,7 +4,8 @@ import { SavedMessageEntity } from '../types/saverly';
 
 interface PesanScreenProps {
   messages: SavedMessageEntity[];
-  onDeleteMessage: (id: number) => void;
+  highlightedWords: string[];
+  onClearConversations: (senders: string[]) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -45,9 +46,43 @@ function formatIndonesianTimestamp(timestamp: number): string {
   }
 }
 
+function renderHighlightedMessage(
+  text: string,
+  highlightedWords: string[]
+): React.ReactNode {
+  const validWords = highlightedWords
+    .map((w) => w.trim())
+    .filter((w) => w.length > 0);
+  if (validWords.length === 0) return text;
+
+  const escaped = validWords.map((w) =>
+    w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  );
+  const pattern = new RegExp(`(${escaped.join('|')})`, 'gi');
+  const parts = text.split(pattern);
+
+  return parts.map((part, idx) => {
+    const isMatch = validWords.some(
+      (w) => w.toLowerCase() === part.toLowerCase()
+    );
+    if (isMatch) {
+      return (
+        <span
+          key={idx}
+          className="line-through text-[#FF6B00] font-semibold"
+        >
+          {part}
+        </span>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
 export const PesanScreen: React.FC<PesanScreenProps> = ({
   messages,
-  onDeleteMessage,
+  highlightedWords,
+  onClearConversations,
   onShowToast,
 }) => {
   const [query, setQuery] = useState('');
@@ -111,9 +146,7 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
             <button
               type="button"
               onClick={() => {
-                for (const c of filtered) {
-                  onDeleteMessage(c.latestId);
-                }
+                onClearConversations(filtered.map((c) => c.sender));
                 onShowToast('Pesan dibersihkan');
               }}
               aria-label="Hapus pesan"
@@ -204,7 +237,7 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
                       <Camera className="w-3.5 h-3.5 text-[#888888] shrink-0" />
                     )}
                     <p className="text-[13px] text-white/80 truncate">
-                      {item.lastMessage}
+                      {renderHighlightedMessage(item.lastMessage, highlightedWords)}
                     </p>
                   </div>
 

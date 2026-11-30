@@ -87,7 +87,7 @@ export const LockScreen: React.FC<LockScreenProps> = ({
         </div>
 
         <h1 className="mt-4 text-[18px] font-bold text-white tracking-tight">
-          SAVERLY TERKUNCI
+          SAVERLY LOCK
         </h1>
         <p className="mt-1 text-xs font-mono text-[#888888]">{labelText}</p>
 

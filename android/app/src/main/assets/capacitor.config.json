@@ -1,0 +1,8 @@
+{
+	"appId": "com.saverly.app",
+	"appName": "Saverly",
+	"webDir": "dist",
+	"android": {
+		"backgroundColor": "#0A0A0A"
+	}
+}

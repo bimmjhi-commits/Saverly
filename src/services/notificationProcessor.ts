@@ -54,6 +54,43 @@ export function isIgnoredPlaceholder(title: string, text: string): boolean {
   return false;
 }
 
+export function playKeywordAlertSound(): void {
+  try {
+    const AudioCtx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(880, ctx.currentTime);
+    gain.gain.setValueAtTime(0.3, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.6);
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+    osc.start();
+    osc.stop(ctx.currentTime + 0.6);
+  } catch {
+    // Ignore autoplay restrictions
+  }
+}
+
+export function triggerKeywordVibration(enabled: boolean): void {
+  if (!enabled) return;
+  try {
+    if (
+      typeof window !== 'undefined' &&
+      window.navigator &&
+      typeof window.navigator.vibrate === 'function'
+    ) {
+      window.navigator.vibrate([200, 100, 200, 100, 400, 200, 400]);
+    }
+  } catch {
+    // Ignore vibration restrictions
+  }
+}
+
 export function processNotificationEvent(
   input: NotificationPayloadInput,
   currentMessages: SavedMessageEntity[],
@@ -63,7 +100,10 @@ export function processNotificationEvent(
   if (!settings.listenerEnabled || !settings.saveMessages) {
     return { messages: currentMessages, logs: currentLogs, status: 'ignored' };
   }
-  if (settings.sourcePackage !== 'all' && settings.sourcePackage !== input.packageName) {
+  if (
+    settings.sourcePackage !== 'all' &&
+    settings.sourcePackage !== input.packageName
+  ) {
     return { messages: currentMessages, logs: currentLogs, status: 'ignored' };
   }
 
@@ -95,7 +135,8 @@ export function processNotificationEvent(
     normalizedSender = after || normalizedConversation;
   }
 
-  const now = input.postTimeMs && input.postTimeMs > 0 ? input.postTimeMs : Date.now();
+  const now =
+    input.postTimeMs && input.postTimeMs > 0 ? input.postTimeMs : Date.now();
   const dateKey = formatDateKey(now);
 
   let nextMessages = [...currentMessages];
@@ -139,7 +180,12 @@ export function processNotificationEvent(
     };
   }
 
-  const dup = findDuplicateRecent(nextMessages, normalizedSender, rawText, now - 3000);
+  const dup = findDuplicateRecent(
+    nextMessages,
+    normalizedSender,
+    rawText,
+    now - 3000
+  );
   if (dup) {
     return { messages: nextMessages, logs: nextLogs, status: 'ignored' };
   }
@@ -160,7 +206,8 @@ export function processNotificationEvent(
   };
   nextMessages = [newMsg, ...nextMessages];
 
-  const logId = nextLogs.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+  const logId =
+    nextLogs.reduce((max, item) => Math.max(max, item.id), 0) + 1;
   nextLogs = [
     {
       id: logId,
@@ -172,9 +219,59 @@ export function processNotificationEvent(
     ...nextLogs,
   ];
 
+  // Auto Response Logic
+  if (
+    settings.autoResponseEnabled &&
+    settings.autoResponseRules &&
+    settings.autoResponseRules.length > 0
+  ) {
+    const matchedRule = settings.autoResponseRules.find(
+      (r) =>
+        r.active &&
+        r.trigger.trim().length > 0 &&
+        rawText.toLowerCase().includes(r.trigger.toLowerCase())
+    );
+    if (matchedRule) {
+      const replyId =
+        nextMessages.reduce((max, item) => Math.max(max, item.id), 0) + 1;
+      const replyMsg: SavedMessageEntity = {
+        id: replyId,
+        sender: 'Anda (Auto Response)',
+        conversationTitle: normalizedConversation,
+        text: matchedRule.reply,
+        packageName: input.packageName,
+        isGroup,
+        isDeleted: false,
+        isPinned: false,
+        timestamp: now + 200,
+        notificationKey: `web_auto_${now}_${replyId}`,
+      };
+      nextMessages = [replyMsg, ...nextMessages];
+      nextLogs = [
+        {
+          id: logId + 1,
+          dateKey,
+          actionType: 'auto_response',
+          detail: `Auto-response ke ${normalizedSender}: "${matchedRule.reply}"`,
+          timestamp: now + 200,
+        },
+        ...nextLogs,
+      ];
+    }
+  }
+
   const matchedKeyword = settings.keywordNotifications.find(
-    (kw) => kw.trim().length > 0 && rawText.toLowerCase().includes(kw.toLowerCase())
+    (kw) =>
+      kw.trim().length > 0 &&
+      rawText.toLowerCase().includes(kw.toLowerCase())
   );
+
+  if (matchedKeyword) {
+    playKeywordAlertSound();
+    if (settings.keywordVibrationEnabled) {
+      triggerKeywordVibration(true);
+    }
+  }
 
   return {
     messages: nextMessages,
@@ -195,8 +292,6 @@ export function parseWhatsAppChatExport(
 ): NotificationPayloadInput[] {
   const lines = content.split(/\r?\n/);
   const results: NotificationPayloadInput[] = [];
-  // Supports common Android/iOS WhatsApp export formats:
-  // "29/11/26, 09.15 - Budi: Halo" or "[29/11/2026, 09:15:00] Budi: Halo"
   const linePattern =
     /^(?:\[?(\d{1,2}\/\d{1,2}\/\d{2,4}),?\s+(\d{1,2}[:.]\d{2}(?:[:.]\d{2})?(?:\s?[APMapm]{2})?)\]?\s*-?\s*)([^:]+):\s*(.+)$/;
 
@@ -215,7 +310,6 @@ export function parseWhatsAppChatExport(
         postTimeMs: parsedTs,
       });
     } else if (results.length > 0) {
-      // Continuation line of previous message
       const prev = results[results.length - 1];
       prev.rawText = `${prev.rawText}\n${trimmed}`;
     }
@@ -247,7 +341,7 @@ export function triggerWebNotification(title: string, body: string): void {
     try {
       new Notification(title, { body });
     } catch {
-      // Some embedded contexts restrict Notification constructor
+      // Ignore
     }
   }
 }

@@ -14,6 +14,13 @@ export const DEFAULT_SETTINGS: SaverlySettingsState = {
   mediaFolderAccess: true,
   highlightedWords: [],
   keywordNotifications: [],
+  keywordVibrationEnabled: true,
+  stickerSavingEnabled: true,
+  autoStatusViewEnabled: true,
+  autoResponseEnabled: false,
+  autoResponseRules: [
+    { id: '1', trigger: 'P', reply: 'Maaf lagi sibuk, nanti dibalas ya', active: true },
+  ],
   lockMethod: 'NONE',
   biometricEnabled: false,
   biometricAutoPrompt: true,
@@ -53,6 +60,15 @@ export function loadSettings(): SaverlySettingsState {
         ? parsed.lockMethod
         : 'NONE';
 
+    const rules = Array.isArray(parsed.autoResponseRules)
+      ? parsed.autoResponseRules.map((r: any, idx: number) => ({
+          id: String(r.id ?? idx + 1),
+          trigger: String(r.trigger ?? ''),
+          reply: String(r.reply ?? ''),
+          active: Boolean(r.active ?? true),
+        }))
+      : DEFAULT_SETTINGS.autoResponseRules;
+
     return {
       sourcePackage,
       saveMessages: parsed.saveMessages ?? true,
@@ -63,6 +79,11 @@ export function loadSettings(): SaverlySettingsState {
       mediaFolderAccess: parsed.mediaFolderAccess ?? true,
       highlightedWords: sanitizeStringList(parsed.highlightedWords),
       keywordNotifications: sanitizeStringList(parsed.keywordNotifications),
+      keywordVibrationEnabled: parsed.keywordVibrationEnabled ?? true,
+      stickerSavingEnabled: parsed.stickerSavingEnabled ?? true,
+      autoStatusViewEnabled: parsed.autoStatusViewEnabled ?? true,
+      autoResponseEnabled: parsed.autoResponseEnabled ?? false,
+      autoResponseRules: rules,
       lockMethod,
       biometricEnabled: parsed.biometricEnabled ?? false,
       biometricAutoPrompt: parsed.biometricAutoPrompt ?? true,

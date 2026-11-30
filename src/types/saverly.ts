@@ -20,7 +20,7 @@ export interface SavedMessageEntity {
 export interface ActivityLogEntity {
   id: number;
   dateKey: string; // yyyy-MM-dd
-  actionType: 'pesan' | 'dihapus';
+  actionType: 'pesan' | 'dihapus' | 'auto_response' | 'auto_status';
   detail: string;
   timestamp: number;
 }
@@ -32,8 +32,18 @@ export interface LocalMediaItem {
   mimeType: string;
   isVideo: boolean;
   isStatus: boolean;
+  category?: 'PHOTO' | 'VIDEO' | 'STICKER' | 'GIF' | 'AUDIO' | 'VOICE' | 'DOC' | 'PROFILE';
+  filePath?: string;
+  durationSec?: number;
   sizeBytes: number;
   lastModifiedMs: number;
+}
+
+export interface AutoResponseRule {
+  id: string;
+  trigger: string;
+  reply: string;
+  active: boolean;
 }
 
 export interface SaverlySettingsState {
@@ -46,6 +56,11 @@ export interface SaverlySettingsState {
   mediaFolderAccess: boolean;
   highlightedWords: string[];
   keywordNotifications: string[];
+  keywordVibrationEnabled: boolean;
+  stickerSavingEnabled: boolean;
+  autoStatusViewEnabled: boolean;
+  autoResponseEnabled: boolean;
+  autoResponseRules: AutoResponseRule[];
   lockMethod: LockMethod;
   biometricEnabled: boolean;
   biometricAutoPrompt: boolean;
