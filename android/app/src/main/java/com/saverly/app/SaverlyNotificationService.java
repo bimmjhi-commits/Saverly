@@ -1,23 +1,42 @@
 package com.saverly.app;
 
+import android.Manifest;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.app.RemoteInput;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.drawable.BitmapDrawable;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.Icon;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Parcelable;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.provider.ContactsContract;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 
 import androidx.core.app.NotificationCompat;
+import androidx.core.content.ContextCompat;
+import androidx.core.graphics.drawable.IconCompat;
 
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
 import java.util.Arrays;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 
 public class SaverlyNotificationService extends NotificationListenerService {
@@ -54,6 +73,14 @@ public class SaverlyNotificationService extends NotificationListenerService {
         String convTitle = convCs != null ? convCs.toString() : "";
         boolean isGroup = extras.getBoolean("android.isGroupConversation", false);
 
+        // Determine thread key for caching real profile photo
+        String threadTitle = SaverlyNativeStore.normalizeConversationTitle(
+            !convTitle.trim().isEmpty()
+                ? convTitle
+                : (rawTitle.contains(":") ? rawTitle.substring(0, rawTitle.indexOf(':')) : rawTitle)
+        );
+        String avatarUri = resolveAndSaveAvatar(notification, extras, threadTitle);
+
         SaverlyNativeStore store = SaverlyNativeStore.getInstance(getApplicationContext());
         SaverlyNativeStore.ProcessResult res = store.processNotification(
             rawTitle,
@@ -62,7 +89,8 @@ public class SaverlyNotificationService extends NotificationListenerService {
             convTitle,
             isGroup,
             sbn.getPostTime(),
-            sbn.getKey()
+            sbn.getKey(),
+            avatarUri
         );
 
         if (!res.savedOrUpdated) return;
@@ -80,13 +108,13 @@ public class SaverlyNotificationService extends NotificationListenerService {
                 store.isKeywordVibrationEnabled()
             );
         } else {
-            // Check Auto-Response via Android Notification Reply Action
             String autoReply = store.findAutoResponseReply(res.text);
             if (autoReply != null) {
                 if (sendReplyAction(notification, autoReply)) {
                     store.recordAutoResponseLog(
                         res.sender,
-                        convTitle.isEmpty() ? res.sender : convTitle,
+                        res.conversationTitle != null ? res.conversationTitle : res.sender,
+                        res.isGroup,
                         autoReply,
                         pkg
                     );
@@ -95,6 +123,140 @@ public class SaverlyNotificationService extends NotificationListenerService {
         }
 
         SaverlyPlugin.emitNotificationUpdate();
+    }
+
+    private String resolveAndSaveAvatar(Notification notification, Bundle extras, String threadTitle) {
+        if (threadTitle == null || threadTitle.isEmpty()) return "";
+        Bitmap bitmap = extractAvatarFromNotification(notification, extras);
+        if (bitmap == null) {
+            bitmap = lookupContactPhotoBitmap(threadTitle);
+        }
+
+        File avatarDir = new File(getFilesDir(), "avatars");
+        if (!avatarDir.exists()) {
+            avatarDir.mkdirs();
+        }
+        String fileName = "av_" + Integer.toHexString(threadTitle.hashCode()) + ".png";
+        File outFile = new File(avatarDir, fileName);
+
+        if (bitmap != null) {
+            try {
+                Bitmap scaled = bitmap;
+                if (bitmap.getWidth() > 256 || bitmap.getHeight() > 256) {
+                    scaled = Bitmap.createScaledBitmap(bitmap, 256, 256, true);
+                }
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    scaled.compress(Bitmap.CompressFormat.PNG, 92, fos);
+                    fos.flush();
+                }
+                return Uri.fromFile(outFile).toString();
+            } catch (Exception ignored) {
+            }
+        } else if (outFile.exists() && outFile.length() > 0) {
+            return Uri.fromFile(outFile).toString();
+        }
+        return "";
+    }
+
+    private Bitmap extractAvatarFromNotification(Notification notification, Bundle extras) {
+        try {
+            Icon largeIcon = notification.getLargeIcon();
+            if (largeIcon != null) {
+                Drawable d = largeIcon.loadDrawable(this);
+                Bitmap bmp = drawableToBitmap(d);
+                if (bmp != null) return bmp;
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            @SuppressWarnings("deprecation")
+            Parcelable p = extras.getParcelable(Notification.EXTRA_LARGE_ICON);
+            if (p instanceof Bitmap) {
+                return (Bitmap) p;
+            }
+            if (p instanceof Icon) {
+                Drawable d = ((Icon) p).loadDrawable(this);
+                Bitmap bmp = drawableToBitmap(d);
+                if (bmp != null) return bmp;
+            }
+        } catch (Exception ignored) {
+        }
+
+        try {
+            NotificationCompat.MessagingStyle style =
+                NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification);
+            if (style != null) {
+                List<NotificationCompat.MessagingStyle.Message> msgs = style.getMessages();
+                for (int i = msgs.size() - 1; i >= 0; i--) {
+                    NotificationCompat.MessagingStyle.Message msg = msgs.get(i);
+                    if (msg.getPerson() != null && msg.getPerson().getIcon() != null) {
+                        IconCompat iconCompat = msg.getPerson().getIcon();
+                        Drawable drawable = iconCompat.loadDrawable(this);
+                        Bitmap bmp = drawableToBitmap(drawable);
+                        if (bmp != null) return bmp;
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        return null;
+    }
+
+    private Bitmap lookupContactPhotoBitmap(String displayName) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.READ_CONTACTS)
+            != PackageManager.PERMISSION_GRANTED) {
+            return null;
+        }
+        Cursor cursor = null;
+        try {
+            ContentResolver cr = getContentResolver();
+            Uri lookupUri = Uri.withAppendedPath(
+                ContactsContract.Contacts.CONTENT_FILTER_URI,
+                Uri.encode(displayName)
+            );
+            cursor = cr.query(
+                lookupUri,
+                new String[]{ContactsContract.Contacts._ID},
+                null,
+                null,
+                null
+            );
+            if (cursor != null && cursor.moveToFirst()) {
+                long contactId = cursor.getLong(0);
+                Uri contactUri = Uri.withAppendedPath(
+                    ContactsContract.Contacts.CONTENT_URI,
+                    String.valueOf(contactId)
+                );
+                try (InputStream is = ContactsContract.Contacts.openContactPhotoInputStream(cr, contactUri, true)) {
+                    if (is != null) {
+                        return BitmapFactory.decodeStream(is);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+        return null;
+    }
+
+    private Bitmap drawableToBitmap(Drawable drawable) {
+        if (drawable == null) return null;
+        if (drawable instanceof BitmapDrawable) {
+            Bitmap b = ((BitmapDrawable) drawable).getBitmap();
+            if (b != null) return b;
+        }
+        int width = Math.max(drawable.getIntrinsicWidth(), 96);
+        int height = Math.max(drawable.getIntrinsicHeight(), 96);
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
+        drawable.draw(canvas);
+        return bitmap;
     }
 
     private boolean sendReplyAction(Notification notification, String replyText) {

@@ -70,6 +70,31 @@ export async function saveMediaItemsToDb(items: LocalMediaItem[]): Promise<void>
   });
 }
 
+export async function clearAllLocalMedia(): Promise<void> {
+  try {
+    const db = await openMediaDb();
+    await new Promise<void>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      const store = tx.objectStore(STORE_NAME);
+      store.clear();
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        resolve();
+      };
+      tx.onabort = () => {
+        db.close();
+        resolve();
+      };
+    });
+  } catch {
+    // Ignore storage errors cleanly
+  }
+}
+
 function readFileAsDataUrl(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

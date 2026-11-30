@@ -2,20 +2,42 @@ import {
   getSavedBiometricCredentialId,
   saveBiometricCredentialId,
 } from '../data/settingsRepository';
+import {
+  authenticateNativeBiometric,
+  checkNativeBiometricSupport,
+  isNativeAndroid,
+} from '../services/nativeBridge';
 
-export async function isBiometricAvailable(): Promise<boolean> {
+export type BiometricAvailabilityStatus =
+  | 'AVAILABLE'
+  | 'NONE_ENROLLED'
+  | 'UNSUPPORTED';
+
+export async function getBiometricAvailabilityDetail(): Promise<{
+  available: boolean;
+  status: BiometricAvailabilityStatus;
+}> {
+  if (isNativeAndroid()) {
+    return checkNativeBiometricSupport();
+  }
   if (
     typeof window === 'undefined' ||
     !window.PublicKeyCredential ||
     typeof PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable !== 'function'
   ) {
-    return false;
+    return { available: false, status: 'UNSUPPORTED' };
   }
   try {
-    return await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+    const ok = await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable();
+    return { available: ok, status: ok ? 'AVAILABLE' : 'UNSUPPORTED' };
   } catch {
-    return false;
+    return { available: false, status: 'UNSUPPORTED' };
   }
+}
+
+export async function isBiometricAvailable(): Promise<boolean> {
+  const detail = await getBiometricAvailabilityDetail();
+  return detail.available;
 }
 
 function base64UrlToBuffer(base64url: string): ArrayBuffer {
@@ -38,6 +60,15 @@ function bufferToBase64Url(buffer: ArrayBuffer): string {
 }
 
 export async function enrollBiometricCredential(): Promise<boolean> {
+  if (isNativeAndroid()) {
+    const res = await authenticateNativeBiometric({
+      title: 'Aktifkan Sidik Jari',
+      subtitle: 'Verifikasi sidik jari Anda untuk mengaktifkan kunci biometrik SAVERLY',
+      negativeText: 'Batal',
+    });
+    return res.ok;
+  }
+
   try {
     const challenge = crypto.getRandomValues(new Uint8Array(32));
     const userId = crypto.getRandomValues(new Uint8Array(16));
@@ -67,7 +98,20 @@ export async function enrollBiometricCredential(): Promise<boolean> {
   }
 }
 
-export async function verifyBiometricPrompt(): Promise<{ ok: boolean; error?: string }> {
+export async function verifyBiometricPrompt(): Promise<{
+  ok: boolean;
+  lockedOut?: boolean;
+  failedAttempts?: number;
+  error?: string;
+}> {
+  if (isNativeAndroid()) {
+    return authenticateNativeBiometric({
+      title: 'SAVERLY LOCK',
+      subtitle: 'Sentuh sensor sidik jari untuk membuka aplikasi',
+      negativeText: 'Gunakan PIN / Password',
+    });
+  }
+
   const credId = getSavedBiometricCredentialId();
   if (!credId) {
     return {

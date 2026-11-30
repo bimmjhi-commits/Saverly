@@ -1,17 +1,22 @@
 package com.saverly.app;
 
 import android.Manifest;
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.UriPermission;
 import android.content.pm.PackageManager;
+import android.database.Cursor;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.util.Base64;
 
+import androidx.biometric.BiometricManager;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
@@ -60,7 +65,44 @@ public class SaverlyMediaHelper {
         return true;
     }
 
-    public static JSONArray scanWhatsAppStatuses() {
+    public static boolean hasContactsPermission(Context context) {
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_CONTACTS
+        ) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static boolean hasSafStatusesPermission(Context context) {
+        String saved = SaverlyNativeStore.getInstance(context).getSafStatusesUri();
+        if (saved == null || saved.trim().isEmpty()) return false;
+        try {
+            List<UriPermission> perms = context.getContentResolver().getPersistedUriPermissions();
+            for (UriPermission perm : perms) {
+                if (perm.isReadPermission() && saved.equals(perm.getUri().toString())) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    public static String getBiometricStatus(Context context) {
+        try {
+            BiometricManager bm = BiometricManager.from(context);
+            int res = bm.canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_STRONG);
+            if (res == BiometricManager.BIOMETRIC_SUCCESS) {
+                return "AVAILABLE";
+            }
+            if (res == BiometricManager.BIOMETRIC_ERROR_NONE_ENROLLED) {
+                return "NONE_ENROLLED";
+            }
+        } catch (Exception ignored) {
+        }
+        return "UNSUPPORTED";
+    }
+
+    public static JSONArray scanWhatsAppStatuses(Context context) {
         File root = Environment.getExternalStorageDirectory();
         String[] statusPaths = new String[]{
             "Android/media/com.whatsapp/WhatsApp/Media/.Statuses",
@@ -73,6 +115,7 @@ public class SaverlyMediaHelper {
 
         List<File> foundFiles = new ArrayList<>();
         Set<String> seenPaths = new HashSet<>();
+        Set<String> seenNames = new HashSet<>();
 
         for (String rel : statusPaths) {
             File dir = new File(root, rel);
@@ -80,7 +123,77 @@ public class SaverlyMediaHelper {
         }
 
         Collections.sort(foundFiles, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        return toJsonArray(foundFiles, true, null);
+        JSONArray arr = toJsonArray(foundFiles, true, null);
+        for (File f : foundFiles) {
+            seenNames.add(f.getName());
+        }
+
+        if (context != null && hasSafStatusesPermission(context)) {
+            appendSafStatusItems(context, arr, seenNames);
+        }
+        return arr;
+    }
+
+    private static void appendSafStatusItems(Context context, JSONArray out, Set<String> seenNames) {
+        String saved = SaverlyNativeStore.getInstance(context).getSafStatusesUri();
+        if (saved == null || saved.isEmpty()) return;
+        Cursor cursor = null;
+        try {
+            Uri treeUri = Uri.parse(saved);
+            String docId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, docId);
+            ContentResolver cr = context.getContentResolver();
+            cursor = cr.query(
+                childrenUri,
+                new String[]{
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_MIME_TYPE,
+                    DocumentsContract.Document.COLUMN_SIZE,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED
+                },
+                null,
+                null,
+                null
+            );
+            if (cursor != null) {
+                while (cursor.moveToNext()) {
+                    String childDocId = cursor.getString(0);
+                    String name = cursor.getString(1);
+                    String mime = cursor.getString(2);
+                    long size = cursor.getLong(3);
+                    long modified = cursor.getLong(4);
+                    if (name == null || name.startsWith(".") || ".nomedia".equalsIgnoreCase(name)) continue;
+                    if (seenNames.contains(name)) continue;
+                    if (!isStatusMediaFile(name)) continue;
+
+                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, childDocId);
+                    String lower = name.toLowerCase(Locale.ROOT);
+                    boolean isVideo = (mime != null && mime.startsWith("video/"))
+                        || lower.endsWith(".mp4") || lower.endsWith(".3gp")
+                        || lower.endsWith(".mkv") || lower.endsWith(".webm");
+
+                    JSONObject obj = new JSONObject();
+                    obj.put("id", "saf_" + childDocId.hashCode() + "_" + modified);
+                    obj.put("name", name);
+                    obj.put("filePath", docUri.toString());
+                    obj.put("fileUri", docUri.toString());
+                    obj.put("mimeType", mime != null && !mime.isEmpty() ? mime : resolveMimeType(lower, isVideo ? "VIDEO" : "PHOTO"));
+                    obj.put("isVideo", isVideo);
+                    obj.put("isStatus", true);
+                    obj.put("category", isVideo ? "VIDEO" : "PHOTO");
+                    obj.put("sizeBytes", size);
+                    obj.put("lastModifiedMs", modified > 0 ? modified : System.currentTimeMillis());
+                    out.put(obj);
+                    seenNames.add(name);
+                }
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
     }
 
     public static JSONArray scanAllWhatsAppMedia() {
@@ -324,11 +437,6 @@ public class SaverlyMediaHelper {
     }
 
     public static File copyMediaToSaverlyFolder(Context context, String sourcePath, String fileName, boolean isVideo) throws Exception {
-        File src = new File(sourcePath);
-        if (!src.exists()) {
-            throw new IllegalArgumentException("File sumber tidak ditemukan: " + sourcePath);
-        }
-
         File baseDir = Environment.getExternalStoragePublicDirectory(
             isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
         );
@@ -337,10 +445,25 @@ public class SaverlyMediaHelper {
             throw new IllegalStateException("Gagal membuat folder Saverly.");
         }
 
-        String safeName = (fileName != null && !fileName.trim().isEmpty()) ? fileName : src.getName();
+        boolean isContentUri = sourcePath != null && sourcePath.startsWith("content://");
+        File src = isContentUri ? null : new File(sourcePath);
+        if (!isContentUri && (src == null || !src.exists())) {
+            throw new IllegalArgumentException("File sumber tidak ditemukan: " + sourcePath);
+        }
+
+        String safeName = (fileName != null && !fileName.trim().isEmpty())
+            ? fileName
+            : (src != null ? src.getName() : ("media_" + System.currentTimeMillis() + (isVideo ? ".mp4" : ".jpg")));
         File dst = new File(targetDir, "SAVERLY_" + safeName);
 
-        try (InputStream in = new FileInputStream(src); OutputStream out = new FileOutputStream(dst)) {
+        InputStream rawIn = isContentUri
+            ? context.getContentResolver().openInputStream(Uri.parse(sourcePath))
+            : new FileInputStream(src);
+        if (rawIn == null) {
+            throw new IllegalStateException("Gagal membuka file sumber.");
+        }
+
+        try (InputStream in = rawIn; OutputStream out = new FileOutputStream(dst)) {
             byte[] buf = new byte[8192];
             int len;
             while ((len = in.read(buf)) > 0) {
@@ -385,18 +508,62 @@ public class SaverlyMediaHelper {
     }
 
     public static void shareLocalFile(Context context, String sourcePath, String mimeType) {
-        File file = new File(sourcePath);
-        if (!file.exists()) return;
-        Uri uri = FileProvider.getUriForFile(
-            context,
-            context.getPackageName() + ".fileprovider",
-            file
-        );
+        Uri uri;
+        if (sourcePath != null && sourcePath.startsWith("content://")) {
+            uri = Uri.parse(sourcePath);
+        } else {
+            File file = new File(sourcePath);
+            if (!file.exists()) return;
+            uri = FileProvider.getUriForFile(
+                context,
+                context.getPackageName() + ".fileprovider",
+                file
+            );
+        }
         Intent shareIntent = new Intent(Intent.ACTION_SEND);
         shareIntent.setType(mimeType != null && !mimeType.isEmpty() ? mimeType : "*/*");
         shareIntent.putExtra(Intent.EXTRA_STREAM, uri);
         shareIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
         Intent chooser = Intent.createChooser(shareIntent, "Bagikan Media SAVERLY");
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        context.startActivity(chooser);
+    }
+
+    public static File exportChatText(Context context, String fileName, String content) throws Exception {
+        File baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOCUMENTS);
+        File targetDir = new File(baseDir, "Saverly");
+        if (!targetDir.exists() && !targetDir.mkdirs()) {
+            File fallbackBase = context.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+            targetDir = new File(fallbackBase != null ? fallbackBase : context.getFilesDir(), "Saverly");
+            if (!targetDir.exists()) {
+                targetDir.mkdirs();
+            }
+        }
+
+        String safeName = (fileName != null && !fileName.trim().isEmpty())
+            ? fileName.replaceAll("[^a-zA-Z0-9._-]", "_")
+            : ("SAVERLY_CHAT_" + System.currentTimeMillis() + ".txt");
+        File dst = new File(targetDir, safeName);
+        try (OutputStream out = new FileOutputStream(dst)) {
+            out.write(content.getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            out.flush();
+        }
+        MediaScannerConnection.scanFile(
+            context,
+            new String[]{dst.getAbsolutePath()},
+            new String[]{"text/plain"},
+            null
+        );
+        return dst;
+    }
+
+    public static void sharePlainText(Context context, String title, String content) {
+        Intent shareIntent = new Intent(Intent.ACTION_SEND);
+        shareIntent.setType("text/plain");
+        shareIntent.putExtra(Intent.EXTRA_SUBJECT, title);
+        shareIntent.putExtra(Intent.EXTRA_TEXT, content);
+        shareIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        Intent chooser = Intent.createChooser(shareIntent, title);
         chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
         context.startActivity(chooser);
     }

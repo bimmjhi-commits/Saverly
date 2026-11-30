@@ -9,12 +9,13 @@ import {
 import { LockMethod, SaverlySettingsState } from '../types/saverly';
 import {
   enrollBiometricCredential,
-  isBiometricAvailable,
+  getBiometricAvailabilityDetail,
 } from '../utils/biometricHelper';
 import {
   isNativeAndroid,
   requestNativeAllFilesAccess,
 } from '../services/nativeBridge';
+import { PinDotsNumpad } from './PinDotsNumpad';
 
 type SettingsDialogType =
   | 'NONE'
@@ -27,6 +28,7 @@ type SettingsDialogType =
 interface PengaturanScreenProps {
   settings: SaverlySettingsState;
   hasLockConfigured: boolean;
+  initialDialog?: SettingsDialogType;
   onClose: () => void;
   onUpdateSettings: (
     updater: (prev: SaverlySettingsState) => SaverlySettingsState
@@ -42,6 +44,7 @@ interface PengaturanScreenProps {
 export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
   settings,
   hasLockConfigured,
+  initialDialog = 'NONE',
   onClose,
   onUpdateSettings,
   onToggleForegroundService,
@@ -51,7 +54,7 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
   onDeleteAllLogs,
   onShowToast,
 }) => {
-  const [activeDialog, setActiveDialog] = useState<SettingsDialogType>('NONE');
+  const [activeDialog, setActiveDialog] = useState<SettingsDialogType>(initialDialog);
   const [deleteConfirmStep, setDeleteConfirmStep] = useState<1 | 2>(1);
 
   return (
@@ -502,15 +505,20 @@ const AppLockDialog: React.FC<{
   const [secret, setSecret] = useState('');
   const [bioEnabled, setBioEnabled] = useState(settings.biometricEnabled);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [pinShake, setPinShake] = useState(false);
   const [bioSupported, setBioSupported] = useState(false);
 
   useEffect(() => {
-    isBiometricAvailable().then(setBioSupported);
+    void getBiometricAvailabilityDetail().then((detail) => {
+      setBioSupported(detail.available);
+      if (!detail.available) {
+        setBioEnabled(false);
+      }
+    });
   }, []);
 
-  const isNumeric = selectedMethod !== 'PASSWORD';
-  const reqLen =
-    selectedMethod === 'PIN4' ? 4 : selectedMethod === 'PIN6' ? 6 : 4;
+  const isPin = selectedMethod === 'PIN4' || selectedMethod === 'PIN6';
+  const reqLen: 4 | 6 = selectedMethod === 'PIN6' ? 6 : 4;
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -524,17 +532,25 @@ const AppLockDialog: React.FC<{
             : false;
 
     if (!valid) {
-      setErrorMsg('Panjang kode belum memenuhi syarat.');
+      setErrorMsg(
+        isPin
+          ? `Masukkan ${reqLen} digit PIN terlebih dahulu.`
+          : 'Password minimal 4 karakter.'
+      );
+      if (isPin) {
+        setPinShake(true);
+        window.setTimeout(() => setPinShake(false), 500);
+      }
       return;
     }
-    await onSaveLock(selectedMethod, secret, bioEnabled);
+    await onSaveLock(selectedMethod, secret, bioSupported ? bioEnabled : false);
   };
 
   return (
     <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
       <form
         onSubmit={handleSave}
-        className="w-full max-w-sm rounded-[20px] bg-[#121212] border border-[#262626] p-5 space-y-4"
+        className="w-full max-w-sm max-h-[92vh] overflow-y-auto rounded-[20px] bg-[#121212] border border-[#262626] p-5 space-y-4"
       >
         <h2 className="text-lg font-bold text-white">Kunci Aplikasi</h2>
 
@@ -568,31 +584,53 @@ const AppLockDialog: React.FC<{
           })}
         </div>
 
-        <input
-          type="password"
-          inputMode={isNumeric ? 'numeric' : 'text'}
-          value={secret}
-          onChange={(e) => {
-            const val = e.target.value;
-            setSecret(
-              isNumeric ? val.replace(/\D/g, '').slice(0, reqLen) : val
-            );
-            setErrorMsg(null);
-          }}
-          placeholder={
-            isNumeric ? `Masukkan ${reqLen} digit PIN` : 'Minimal 4 karakter'
-          }
-          className="w-full h-11 px-3.5 rounded-xl bg-[#0A0A0A] border border-[#262626] text-sm text-white placeholder:text-[#888888] focus:outline-none focus:border-white"
-        />
+        {isPin ? (
+          <div className="space-y-1">
+            <p className="text-center text-xs text-[#888888]">
+              Buat PIN {reqLen} digit baru
+            </p>
+            <PinDotsNumpad
+              length={reqLen}
+              value={secret}
+              onChange={(val) => {
+                setSecret(val);
+                setErrorMsg(null);
+              }}
+              isError={pinShake}
+              compact
+            />
+          </div>
+        ) : (
+          <input
+            type="password"
+            value={secret}
+            onChange={(e) => {
+              setSecret(e.target.value);
+              setErrorMsg(null);
+            }}
+            placeholder="Minimal 4 karakter"
+            className="w-full h-11 px-3.5 rounded-xl bg-[#0A0A0A] border border-[#262626] text-sm text-white placeholder:text-[#888888] focus:outline-none focus:border-white"
+          />
+        )}
 
-        {bioSupported && (
-          <div className="flex items-center justify-between gap-3">
-            <span className="text-[13px] text-white">Aktifkan Sidik Jari</span>
+        {bioSupported ? (
+          <div className="rounded-xl bg-[#0A0A0A] border border-[#262626] px-3.5 py-2.5 flex items-center justify-between gap-3">
+            <span className="text-[13px] text-white font-medium">
+              Gunakan Sidik Jari
+            </span>
             <SwitchControl checked={bioEnabled} onChange={setBioEnabled} />
+          </div>
+        ) : (
+          <div className="rounded-xl bg-[#0A0A0A] border border-[#262626] px-3.5 py-2.5">
+            <p className="text-xs text-[#888888]">
+              Perangkat tidak mendukung sidik jari
+            </p>
           </div>
         )}
 
-        {errorMsg && <p className="text-[11px] text-[#EF4444]">{errorMsg}</p>}
+        {errorMsg && (
+          <p className="text-[11px] text-[#EF4444] text-center">{errorMsg}</p>
+        )}
 
         {hasLockConfigured && (
           <button

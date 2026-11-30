@@ -116,12 +116,72 @@ export function hasLockConfigured(settings: SaverlySettingsState): boolean {
   return settings.lockMethod !== 'NONE' && Boolean(hash && hash.trim().length > 0);
 }
 
+const PIN_FAIL_COUNT_KEY = 'saverly_pin_fail_count';
+const PIN_LOCK_UNTIL_KEY = 'saverly_pin_lock_until';
+
+export interface PinLockAttemptState {
+  failCount: number;
+  lockUntilMs: number;
+}
+
+export function getPinLockAttemptState(): PinLockAttemptState {
+  try {
+    const failCount = Math.max(0, Number(localStorage.getItem(PIN_FAIL_COUNT_KEY) || '0') || 0);
+    const lockUntilMs = Math.max(0, Number(localStorage.getItem(PIN_LOCK_UNTIL_KEY) || '0') || 0);
+    return { failCount, lockUntilMs };
+  } catch {
+    return { failCount: 0, lockUntilMs: 0 };
+  }
+}
+
+export function resetPinAttemptState(): void {
+  try {
+    localStorage.setItem(PIN_FAIL_COUNT_KEY, '0');
+    localStorage.setItem(PIN_LOCK_UNTIL_KEY, '0');
+  } catch {
+    // Ignore storage errors cleanly
+  }
+}
+
+export function recordPinFailure(): {
+  failCount: number;
+  lockUntilMs: number;
+  lockMinutes: number;
+  remainingAttemptsBeforeLock: number;
+} {
+  const current = getPinLockAttemptState();
+  const nextFails = current.failCount + 1;
+
+  let lockMinutes = 0;
+  let lockUntilMs = 0;
+  if (nextFails >= 5) {
+    const exp = nextFails - 5;
+    lockMinutes = Math.min(32, Math.pow(2, exp));
+    lockUntilMs = Date.now() + lockMinutes * 60 * 1000;
+  }
+
+  try {
+    localStorage.setItem(PIN_FAIL_COUNT_KEY, String(nextFails));
+    localStorage.setItem(PIN_LOCK_UNTIL_KEY, String(lockUntilMs));
+  } catch {
+    // Ignore storage errors cleanly
+  }
+
+  return {
+    failCount: nextFails,
+    lockUntilMs,
+    lockMinutes,
+    remainingAttemptsBeforeLock: nextFails < 5 ? 5 - nextFails : 0,
+  };
+}
+
 export async function setAppLockSecret(
   method: LockMethod,
   rawSecret: string
 ): Promise<void> {
   const hash = await sha256Hex(rawSecret);
   localStorage.setItem(LOCK_HASH_KEY, hash);
+  resetPinAttemptState();
   const current = loadSettings();
   saveSettings({ ...current, lockMethod: method });
 }
@@ -129,6 +189,7 @@ export async function setAppLockSecret(
 export function clearAppLock(): void {
   localStorage.removeItem(LOCK_HASH_KEY);
   localStorage.removeItem(BIOMETRIC_CRED_KEY);
+  resetPinAttemptState();
   const current = loadSettings();
   saveSettings({
     ...current,

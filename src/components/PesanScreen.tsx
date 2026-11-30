@@ -1,22 +1,66 @@
-import React, { useMemo, useState } from 'react';
-import { Camera, Search, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ArrowLeft,
+  Camera,
+  Download,
+  Search,
+  Share2,
+  Trash2,
+  Users,
+} from 'lucide-react';
 import { SavedMessageEntity } from '../types/saverly';
+import {
+  exportNativeChatText,
+  isNativeAndroid,
+  shareNativeText,
+} from '../services/nativeBridge';
 
 interface PesanScreenProps {
   messages: SavedMessageEntity[];
   highlightedWords: string[];
-  onClearConversations: (senders: string[]) => void;
+  onClearConversations: (titles: string[]) => void;
+  onDeleteThread: (conversationTitle: string, isGroup: boolean) => void;
   onShowToast: (msg: string) => void;
 }
 
-interface ConversationItem {
-  sender: string;
+interface ConversationThread {
+  threadKey: string;
+  conversationTitle: string;
+  isGroup: boolean;
   lastMessage: string;
+  lastSender: string;
   count: number;
   timestamp: number;
   isDeleted: boolean;
   isMedia: boolean;
-  latestId: number;
+  avatarUrl?: string;
+  messages: SavedMessageEntity[];
+}
+
+const AVATAR_COLORS = [
+  '#C2410C',
+  '#B45309',
+  '#15803D',
+  '#0F766E',
+  '#1D4ED8',
+  '#6D28D9',
+  '#BE185D',
+  '#374151',
+];
+
+function getAvatarColor(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i++) {
+    hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  }
+  return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
+}
+
+export function normalizeThreadTitle(raw: string): string {
+  return raw
+    .trim()
+    .replace(/\s*\(\d+\s+(?:pesan|messages?)\)\s*$/i, '')
+    .trim();
 }
 
 function formatIndonesianTimestamp(timestamp: number): string {
@@ -79,58 +123,313 @@ function renderHighlightedMessage(
   });
 }
 
+const AvatarCircle: React.FC<{
+  title: string;
+  avatarUrl?: string;
+  sizeClass: string;
+  textSizeClass: string;
+}> = ({ title, avatarUrl, sizeClass, textSizeClass }) => {
+  const [imgFailed, setImgFailed] = useState(false);
+
+  useEffect(() => {
+    setImgFailed(false);
+  }, [avatarUrl]);
+
+  const initial = title ? title.charAt(0).toUpperCase() : '?';
+  const bgColor = getAvatarColor(title || '?');
+  const showPhoto = Boolean(avatarUrl && avatarUrl.trim().length > 0 && !imgFailed);
+
+  return (
+    <div
+      className={`${sizeClass} rounded-full border border-[#262626] flex items-center justify-center text-white font-bold ${textSizeClass} shrink-0 overflow-hidden`}
+      style={showPhoto ? undefined : { backgroundColor: bgColor }}
+    >
+      {showPhoto ? (
+        <img
+          src={avatarUrl}
+          alt={title}
+          onError={() => setImgFailed(true)}
+          className="w-full h-full object-cover"
+        />
+      ) : (
+        <span>{initial}</span>
+      )}
+    </div>
+  );
+};
+
 export const PesanScreen: React.FC<PesanScreenProps> = ({
   messages,
   highlightedWords,
   onClearConversations,
+  onDeleteThread,
   onShowToast,
 }) => {
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<'ALL' | 'DELETED'>('ALL');
+  const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement>(null);
 
-  const conversations = useMemo(() => {
+  const threads = useMemo(() => {
     const map = new Map<string, SavedMessageEntity[]>();
     for (const m of messages) {
-      const key = m.sender;
-      if (!map.has(key)) {
-        map.set(key, []);
+      const normalizedTitle = normalizeThreadTitle(
+        m.conversationTitle || m.sender || 'Kontak'
+      );
+      const threadKey = `${m.isGroup ? 'group' : 'dm'}::${normalizedTitle}`;
+      if (!map.has(threadKey)) {
+        map.set(threadKey, []);
       }
-      map.get(key)!.push(m);
+      map.get(threadKey)!.push(m);
     }
 
-    const list: ConversationItem[] = [];
-    for (const [sender, items] of map.entries()) {
-      const sorted = [...items].sort((a, b) => b.timestamp - a.timestamp);
-      const latest = sorted[0];
+    const list: ConversationThread[] = [];
+    for (const [threadKey, items] of map.entries()) {
+      const sortedNewest = [...items].sort((a, b) => b.timestamp - a.timestamp);
+      const sortedOldest = [...items].sort((a, b) => a.timestamp - b.timestamp);
+      const latest = sortedNewest[0];
+      const normalizedTitle = normalizeThreadTitle(
+        latest.conversationTitle || latest.sender || 'Kontak'
+      );
+      const avatarUrl = sortedNewest.find(
+        (item) => item.avatarUrl && item.avatarUrl.trim().length > 0
+      )?.avatarUrl;
       const isMedia = /foto|video|media|image|gambar/i.test(latest.text);
-      const hasDeleted = sorted.some((i) => i.isDeleted);
+      const hasDeleted = sortedNewest.some((i) => i.isDeleted);
 
       list.push({
-        sender,
+        threadKey,
+        conversationTitle: normalizedTitle,
+        isGroup: Boolean(latest.isGroup),
         lastMessage: latest.text,
-        count: sorted.length,
+        lastSender: latest.sender,
+        count: sortedNewest.length,
         timestamp: latest.timestamp,
         isDeleted: hasDeleted || latest.isDeleted,
         isMedia,
-        latestId: latest.id,
+        avatarUrl,
+        messages: sortedOldest,
       });
     }
 
     return list.sort((a, b) => b.timestamp - a.timestamp);
   }, [messages]);
 
+  const selectedThread = useMemo(() => {
+    if (!selectedThreadKey) return null;
+    return threads.find((t) => t.threadKey === selectedThreadKey) || null;
+  }, [threads, selectedThreadKey]);
+
+  useEffect(() => {
+    if (selectedThread) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'auto' });
+    }
+  }, [selectedThreadKey, selectedThread?.messages.length]);
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return conversations.filter((c) => {
+    return threads.filter((c) => {
       const matchesTab = tab === 'ALL' ? true : c.isDeleted;
       const matchesQuery =
         q === '' ||
-        c.sender.toLowerCase().includes(q) ||
-        c.lastMessage.toLowerCase().includes(q);
+        c.conversationTitle.toLowerCase().includes(q) ||
+        c.lastMessage.toLowerCase().includes(q) ||
+        c.messages.some(
+          (m) =>
+            m.text.toLowerCase().includes(q) ||
+            m.sender.toLowerCase().includes(q)
+        );
       return matchesTab && matchesQuery;
     });
-  }, [conversations, tab, query]);
+  }, [threads, tab, query]);
 
+  const buildTranscript = (thread: ConversationThread): string => {
+    const header = `${thread.conversationTitle}${thread.isGroup ? ' (Grup)' : ''}\nTotal ${thread.messages.length} pesan\n${'='.repeat(32)}\n\n`;
+    const body = thread.messages
+      .map((m) => {
+        const time = formatIndonesianTimestamp(m.timestamp);
+        const deletedTag = m.isDeleted ? ' [DIHAPUS]' : '';
+        return `[${time}] ${m.sender}${deletedTag}: ${m.text}`;
+      })
+      .join('\n');
+    return header + body;
+  };
+
+  const handleShareThread = async (thread: ConversationThread) => {
+    const content = buildTranscript(thread);
+    const shareTitle = `Chat ${thread.conversationTitle}`;
+    try {
+      if (isNativeAndroid()) {
+        await shareNativeText(shareTitle, content);
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.share) {
+        await navigator.share({ title: shareTitle, text: content });
+        return;
+      }
+      if (typeof navigator !== 'undefined' && navigator.clipboard) {
+        await navigator.clipboard.writeText(content);
+        onShowToast('Isi chat disalin ke clipboard');
+        return;
+      }
+      onShowToast('Fitur bagikan tidak tersedia di perangkat ini');
+    } catch {
+      onShowToast('Gagal membagikan percakapan');
+    }
+  };
+
+  const handleDownloadThread = async (thread: ConversationThread) => {
+    const content = buildTranscript(thread);
+    const safeBase =
+      thread.conversationTitle.replace(/[^a-zA-Z0-9_-]+/g, '_') || 'chat';
+    const fileName = `SAVERLY_${safeBase}.txt`;
+    try {
+      if (isNativeAndroid()) {
+        const msg = await exportNativeChatText(fileName, content);
+        onShowToast(msg || `Tersimpan di Documents/Saverly/${fileName}`);
+        return;
+      }
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      onShowToast(`Chat diunduh: ${fileName}`);
+    } catch {
+      onShowToast('Gagal mengunduh percakapan');
+    }
+  };
+
+  // Detail Chat / Detail Grup View
+  if (selectedThread) {
+    return (
+      <div className="flex flex-col min-h-[75vh] space-y-3">
+        {/* Detail Header */}
+        <div className="sticky top-0 z-20 rounded-[16px] bg-[#0A0A0A] border border-[#222222] px-3 py-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+            <button
+              type="button"
+              onClick={() => setSelectedThreadKey(null)}
+              aria-label="Kembali"
+              className="w-9 h-9 rounded-full bg-[#141414] border border-[#222222] flex items-center justify-center text-white hover:bg-[#1E1E1E] cursor-pointer shrink-0"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+
+            <AvatarCircle
+              title={selectedThread.conversationTitle}
+              avatarUrl={selectedThread.avatarUrl}
+              sizeClass="w-10 h-10"
+              textSizeClass="text-sm"
+            />
+
+            <div className="min-w-0 flex-1">
+              <div className="flex items-center gap-1.5">
+                <h2 className="text-[15px] font-bold text-white truncate">
+                  {selectedThread.conversationTitle}
+                </h2>
+                {selectedThread.isGroup && (
+                  <Users className="w-3.5 h-3.5 text-[#888888] shrink-0" />
+                )}
+              </div>
+              <p className="text-[11px] text-[#888888] tabular-nums">
+                {selectedThread.messages.length} pesan
+                {selectedThread.isGroup ? ' • Grup' : ''}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleShareThread(selectedThread)}
+              aria-label="Bagikan chat"
+              title="Share"
+              className="w-9 h-9 rounded-full bg-[#141414] border border-[#222222] flex items-center justify-center text-[#CCCCCC] hover:text-white hover:border-[#444444] cursor-pointer"
+            >
+              <Share2 className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleDownloadThread(selectedThread)}
+              aria-label="Unduh chat"
+              title="Download"
+              className="w-9 h-9 rounded-full bg-[#141414] border border-[#222222] flex items-center justify-center text-[#CCCCCC] hover:text-white hover:border-[#444444] cursor-pointer"
+            >
+              <Download className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onDeleteThread(
+                  selectedThread.conversationTitle,
+                  selectedThread.isGroup
+                );
+                setSelectedThreadKey(null);
+                onShowToast('Percakapan dihapus');
+              }}
+              aria-label="Hapus chat"
+              title="Hapus"
+              className="w-9 h-9 rounded-full bg-[#141414] border border-[#222222] flex items-center justify-center text-[#CCCCCC] hover:text-[#FF6B00] hover:border-[#444444] cursor-pointer"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+
+        {/* Message Bubbles (oldest -> newest) */}
+        <div className="flex-1 rounded-[16px] bg-[#050505] border border-[#1E1E1E] p-3 space-y-2.5">
+          {selectedThread.messages.map((msg) => {
+            const isAutoSelf = msg.sender === 'Anda (Auto Response)';
+            const timeStr = formatIndonesianTimestamp(msg.timestamp);
+
+            return (
+              <div
+                key={`${msg.id}_${msg.timestamp}_${msg.notificationKey}`}
+                className={`flex ${isAutoSelf ? 'justify-end' : 'justify-start'}`}
+              >
+                <div
+                  className={`max-w-[85%] md:max-w-[72%] px-3.5 py-2.5 rounded-2xl border ${
+                    isAutoSelf
+                      ? 'bg-[#1A1A1A] border-[#333333] rounded-tr-sm'
+                      : 'bg-[#0D0D0D] border-[#222222] rounded-tl-sm'
+                  }`}
+                >
+                  {selectedThread.isGroup && !isAutoSelf && (
+                    <p className="text-[11px] font-bold text-[#FF6B00] mb-0.5 break-words">
+                      {msg.sender}
+                    </p>
+                  )}
+
+                  <p className="text-[13px] text-white leading-relaxed whitespace-pre-wrap break-words">
+                    {renderHighlightedMessage(msg.text, highlightedWords)}
+                  </p>
+
+                  <div className="mt-1 flex items-center justify-end gap-2">
+                    {msg.isDeleted && (
+                      <span className="text-[9px] font-mono uppercase tracking-wider text-[#FF6B00] border border-[#FF6B00]/40 px-1.5 py-0.5 rounded">
+                        Dihapus
+                      </span>
+                    )}
+                    <span className="text-[10px] font-mono text-[#888888] tabular-nums">
+                      {timeStr}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+          <div ref={messagesEndRef} />
+        </div>
+      </div>
+    );
+  }
+
+  // List View
   return (
     <div className="space-y-3 min-h-[70vh]">
       {/* Header & Search */}
@@ -146,7 +445,9 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
             <button
               type="button"
               onClick={() => {
-                onClearConversations(filtered.map((c) => c.sender));
+                onClearConversations(
+                  filtered.map((c) => c.conversationTitle)
+                );
                 onShowToast('Pesan dibersihkan');
               }}
               aria-label="Hapus pesan"
@@ -208,25 +509,37 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
       ) : (
         <div className="space-y-3">
           {filtered.map((item) => {
-            const initial = item.sender ? item.sender.charAt(0).toUpperCase() : '?';
             const timeStr = formatIndonesianTimestamp(item.timestamp);
+            const previewText = item.isGroup
+              ? `${item.lastSender}: ${item.lastMessage}`
+              : item.lastMessage;
 
             return (
-              <div
-                key={item.sender}
-                className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-3 flex items-start gap-3 hover:border-[#333333] transition-colors"
+              <button
+                key={item.threadKey}
+                type="button"
+                onClick={() => setSelectedThreadKey(item.threadKey)}
+                className="w-full text-left rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-3 flex items-start gap-3 hover:border-[#444444] active:scale-[0.995] transition-all cursor-pointer"
               >
                 {/* Left: Avatar 52dp */}
-                <div className="w-[52px] h-[52px] rounded-full bg-[#1A1A1A] border border-[#262626] flex items-center justify-center text-white font-bold text-lg shrink-0 overflow-hidden">
-                  <span>{initial}</span>
-                </div>
+                <AvatarCircle
+                  title={item.conversationTitle}
+                  avatarUrl={item.avatarUrl}
+                  sizeClass="w-[52px] h-[52px]"
+                  textSizeClass="text-lg"
+                />
 
                 {/* Middle: Content */}
                 <div className="flex-1 min-w-0 flex flex-col justify-center py-0.5 space-y-0.5">
                   <div className="flex items-center justify-between gap-2">
-                    <p className="text-[15px] font-bold text-white truncate">
-                      {item.sender}
-                    </p>
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <p className="text-[15px] font-bold text-white truncate">
+                        {item.conversationTitle}
+                      </p>
+                      {item.isGroup && (
+                        <Users className="w-3.5 h-3.5 text-[#888888] shrink-0" />
+                      )}
+                    </div>
                     <span className="text-[11px] font-mono text-[#888888] shrink-0">
                       {timeStr}
                     </span>
@@ -237,15 +550,15 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
                       <Camera className="w-3.5 h-3.5 text-[#888888] shrink-0" />
                     )}
                     <p className="text-[13px] text-white/80 truncate">
-                      {renderHighlightedMessage(item.lastMessage, highlightedWords)}
+                      {renderHighlightedMessage(previewText, highlightedWords)}
                     </p>
                   </div>
 
                   <p className="text-xs text-[#888888] tabular-nums">
-                    {item.count} pesan
+                    {item.count} pesan{item.isGroup ? ' • Grup' : ''}
                   </p>
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>

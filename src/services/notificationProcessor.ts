@@ -116,7 +116,10 @@ export function processNotificationEvent(
     return { messages: currentMessages, logs: currentLogs, status: 'ignored' };
   }
 
-  const convTitle = (input.conversationTitle ?? '').trim();
+  const convTitle = (input.conversationTitle ?? '')
+    .trim()
+    .replace(/\s*\(\d+\s+(?:pesan|messages?)\)\s*$/i, '')
+    .trim();
   const isGroup =
     Boolean(input.isGroupExtra) ||
     (convTitle.length > 0 && convTitle !== rawTitle) ||
@@ -128,11 +131,24 @@ export function processNotificationEvent(
 
   let normalizedSender = rawTitle;
   let normalizedConversation = convTitle || rawTitle;
-  if (rawTitle.includes(':') && !convTitle) {
+  if (rawTitle.includes(':')) {
     const idx = rawTitle.indexOf(':');
-    normalizedConversation = rawTitle.slice(0, idx).trim();
+    const before = rawTitle
+      .slice(0, idx)
+      .trim()
+      .replace(/\s*\(\d+\s+(?:pesan|messages?)\)\s*$/i, '')
+      .trim();
     const after = rawTitle.slice(idx + 1).trim();
+    if (!convTitle && before) {
+      normalizedConversation = before;
+    }
     normalizedSender = after || normalizedConversation;
+  }
+  if (!isGroup) {
+    normalizedSender = normalizedSender
+      .replace(/\s*\(\d+\s+(?:pesan|messages?)\)\s*$/i, '')
+      .trim();
+    normalizedConversation = normalizedSender;
   }
 
   const now =

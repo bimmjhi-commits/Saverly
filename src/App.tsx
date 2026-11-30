@@ -16,6 +16,7 @@ import {
   SourcePackage,
 } from './types/saverly';
 import {
+  DEFAULT_SETTINGS,
   clearAppLock,
   hasLockConfigured,
   loadSettings,
@@ -36,6 +37,7 @@ import {
   triggerWebNotification,
 } from './services/notificationProcessor';
 import {
+  clearAllLocalMedia,
   ingestSelectedFiles,
   loadAllMediaItems,
   saveCreatedSticker,
@@ -44,6 +46,7 @@ import {
   clearNativeAllLogs,
   clearNativeAllMessages,
   clearNativeConversations,
+  deleteNativeThread,
   fetchNativeMessages,
   getNativePermissionsStatus,
   isNativeAndroid,
@@ -59,10 +62,16 @@ import {
 import { LockScreen } from './components/LockScreen';
 import { BerandaScreen } from './components/BerandaScreen';
 import { StatusScreen } from './components/StatusScreen';
-import { PesanScreen } from './components/PesanScreen';
+import { PesanScreen, normalizeThreadTitle } from './components/PesanScreen';
 import { MediaGalleryScreen } from './components/MediaGalleryScreen';
 import { PengaturanScreen } from './components/PengaturanScreen';
 import { CaptureMessageModal } from './components/CaptureMessageModal';
+import {
+  PermissionOnboardingScreen,
+  PermissionSnapshotState,
+} from './components/PermissionOnboardingScreen';
+
+const ONBOARDING_STORAGE_KEY = 'saverly_onboarding_done_v1';
 
 const NAV_TABS: {
   id: MainTab;
@@ -90,9 +99,17 @@ export function App() {
   const [isLocked, setIsLocked] = useState<boolean>(() =>
     hasLockConfigured(loadSettings())
   );
+  const [onboardingDone, setOnboardingDone] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(ONBOARDING_STORAGE_KEY) === 'true';
+    } catch {
+      return false;
+    }
+  });
   const [showLoading, setShowLoading] = useState(false);
   const [activeTab, setActiveTab] = useState<MainTab>('BERANDA');
   const [showSettings, setShowSettings] = useState(false);
+  const [openAppLockOnSettings, setOpenAppLockOnSettings] = useState(false);
   const [showCaptureModal, setShowCaptureModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [browserNotifPermission, setBrowserNotifPermission] = useState<
@@ -380,12 +397,61 @@ export function App() {
     );
   }
 
+  const handleWipeAllDataAndReset = async () => {
+    if (isNativeAndroid()) {
+      await Promise.all([
+        clearNativeAllMessages(),
+        clearNativeAllLogs(),
+        syncNativeSettings(DEFAULT_SETTINGS),
+      ]);
+    }
+    clearAppLock();
+    saveSettings(DEFAULT_SETTINGS);
+    setSettings(DEFAULT_SETTINGS);
+    setMessages(persistMessages([]));
+    setActivityLogs(persistActivityLogs([]));
+    await clearAllLocalMedia();
+    setMediaItems([]);
+    setIsLocked(false);
+    setActiveTab('BERANDA');
+    setOpenAppLockOnSettings(true);
+    setShowSettings(true);
+    showToast('Semua data SAVERLY dihapus. Silakan buat PIN baru.');
+  };
+
   if (isLocked && lockConfigured) {
     return (
       <LockScreen
         settings={settings}
         onVerifySecret={verifyAppLockSecret}
         onUnlocked={handleUnlocked}
+        onWipeAllDataAndReset={handleWipeAllDataAndReset}
+      />
+    );
+  }
+
+  if (!onboardingDone) {
+    return (
+      <PermissionOnboardingScreen
+        onComplete={(snapshot: PermissionSnapshotState) => {
+          try {
+            localStorage.setItem(ONBOARDING_STORAGE_KEY, 'true');
+          } catch {
+            // Ignore storage errors cleanly
+          }
+          updateSettings((prev) => ({
+            ...prev,
+            mediaPermGranted:
+              snapshot.allFilesAccess || snapshot.safFolder || prev.mediaPermGranted,
+            listenerEnabled: snapshot.notifications,
+          }));
+          if (snapshot.notifications) {
+            setBrowserNotifPermission('granted');
+          }
+          setOnboardingDone(true);
+          void syncFromNativeAndroid();
+          void refreshMedia();
+        }}
       />
     );
   }
@@ -396,7 +462,11 @@ export function App() {
         <PengaturanScreen
           settings={settings}
           hasLockConfigured={lockConfigured}
-          onClose={() => setShowSettings(false)}
+          initialDialog={openAppLockOnSettings ? 'APP_LOCK' : 'NONE'}
+          onClose={() => {
+            setOpenAppLockOnSettings(false);
+            setShowSettings(false);
+          }}
           onUpdateSettings={updateSettings}
           onToggleForegroundService={(enabled) => {
             if (isNativeAndroid()) {
@@ -561,13 +631,39 @@ export function App() {
             <PesanScreen
               messages={filteredMessages}
               highlightedWords={settings.highlightedWords}
-              onClearConversations={(senders) => {
+              onClearConversations={(titles) => {
                 if (isNativeAndroid()) {
-                  void clearNativeConversations(senders);
+                  void clearNativeConversations(titles);
                 }
-                const senderSet = new Set(senders);
+                const titleSet = new Set(titles.map((t) => normalizeThreadTitle(t)));
                 setMessages((prev) =>
-                  persistMessages(prev.filter((m) => !senderSet.has(m.sender)))
+                  persistMessages(
+                    prev.filter(
+                      (m) =>
+                        !titleSet.has(
+                          normalizeThreadTitle(m.conversationTitle || m.sender)
+                        ) && !titleSet.has(normalizeThreadTitle(m.sender))
+                    )
+                  )
+                );
+              }}
+              onDeleteThread={(conversationTitle, isGroup) => {
+                if (isNativeAndroid()) {
+                  void deleteNativeThread(conversationTitle, isGroup);
+                }
+                const normTarget = normalizeThreadTitle(conversationTitle);
+                setMessages((prev) =>
+                  persistMessages(
+                    prev.filter((m) => {
+                      const normItem = normalizeThreadTitle(
+                        m.conversationTitle || m.sender
+                      );
+                      return !(
+                        normItem === normTarget &&
+                        Boolean(m.isGroup) === Boolean(isGroup)
+                      );
+                    })
+                  )
                 );
               }}
               onShowToast={showToast}

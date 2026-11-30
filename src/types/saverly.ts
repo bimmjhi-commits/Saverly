@@ -15,6 +15,7 @@ export interface SavedMessageEntity {
   isPinned: boolean;
   timestamp: number;
   notificationKey: string;
+  avatarUrl?: string;
 }
 
 export interface ActivityLogEntity {

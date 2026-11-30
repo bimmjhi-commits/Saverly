@@ -10,6 +10,18 @@ export interface NativePermissionsStatus {
   notificationListener: boolean;
   allFilesAccess: boolean;
   postNotifications: boolean;
+  contacts?: boolean;
+  safFolder?: boolean;
+  biometricStatus?: 'AVAILABLE' | 'NONE_ENROLLED' | 'UNSUPPORTED';
+  biometricSupported?: boolean;
+}
+
+export interface NativeBiometricResult {
+  ok: boolean;
+  lockedOut?: boolean;
+  failedAttempts?: number;
+  status?: string;
+  error?: string;
 }
 
 interface NativeMediaRawItem {
@@ -28,16 +40,34 @@ interface NativeMediaRawItem {
 
 interface SaverlyNativePlugin {
   getPermissionsStatus(): Promise<NativePermissionsStatus>;
-  openNotificationAccessSettings(): Promise<void>;
-  requestAllFilesAccess(): Promise<void>;
-  requestPostNotificationsPermission(): Promise<void>;
+  openNotificationAccessSettings(): Promise<NativePermissionsStatus>;
+  requestNotificationPermissions(): Promise<NativePermissionsStatus>;
+  requestAllFilesAccess(): Promise<NativePermissionsStatus>;
+  requestPostNotificationsPermission(): Promise<NativePermissionsStatus>;
+  requestContactsPermission(): Promise<NativePermissionsStatus>;
+  requestSafStatusesFolder(): Promise<NativePermissionsStatus>;
+  checkBiometricSupport(): Promise<{
+    available: boolean;
+    status: 'AVAILABLE' | 'NONE_ENROLLED' | 'UNSUPPORTED';
+  }>;
+  authenticateBiometric(options?: {
+    title?: string;
+    subtitle?: string;
+    negativeText?: string;
+  }): Promise<NativeBiometricResult>;
   setForegroundService(options: { enabled: boolean }): Promise<void>;
   syncSettings(options: { settingsJson: string }): Promise<void>;
   getMessages(): Promise<{
-    messages: SavedMessageEntity[];
+    messages: (SavedMessageEntity & { avatarPath?: string })[];
     logs: ActivityLogEntity[];
   }>;
   clearConversations(options: { senders: string[] }): Promise<void>;
+  deleteThread(options: { conversationTitle: string; isGroup: boolean }): Promise<void>;
+  exportChatText(options: {
+    fileName: string;
+    content: string;
+  }): Promise<{ savedPath: string; message: string }>;
+  shareText(options: { title: string; content: string }): Promise<void>;
   clearAllMessages(): Promise<void>;
   clearAllLogs(): Promise<void>;
   scanStatuses(): Promise<{ items: NativeMediaRawItem[] }>;
@@ -92,19 +122,87 @@ export async function getNativePermissionsStatus(): Promise<NativePermissionsSta
   }
 }
 
-export async function openNativeNotificationSettings(): Promise<void> {
-  if (!isNativeAndroid()) return;
-  await SaverlyNative.openNotificationAccessSettings();
+export async function openNativeNotificationSettings(): Promise<NativePermissionsStatus | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await SaverlyNative.openNotificationAccessSettings();
+  } catch {
+    return null;
+  }
 }
 
-export async function requestNativeAllFilesAccess(): Promise<void> {
-  if (!isNativeAndroid()) return;
-  await SaverlyNative.requestAllFilesAccess();
+export async function requestNativeNotificationPermissions(): Promise<NativePermissionsStatus | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await SaverlyNative.requestNotificationPermissions();
+  } catch {
+    return null;
+  }
 }
 
-export async function requestNativePostNotifications(): Promise<void> {
-  if (!isNativeAndroid()) return;
-  await SaverlyNative.requestPostNotificationsPermission();
+export async function requestNativeAllFilesAccess(): Promise<NativePermissionsStatus | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await SaverlyNative.requestAllFilesAccess();
+  } catch {
+    return null;
+  }
+}
+
+export async function requestNativePostNotifications(): Promise<NativePermissionsStatus | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await SaverlyNative.requestPostNotificationsPermission();
+  } catch {
+    return null;
+  }
+}
+
+export async function requestNativeContactsPermission(): Promise<NativePermissionsStatus | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await SaverlyNative.requestContactsPermission();
+  } catch {
+    return null;
+  }
+}
+
+export async function requestNativeSafStatusesFolder(): Promise<NativePermissionsStatus | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await SaverlyNative.requestSafStatusesFolder();
+  } catch {
+    return null;
+  }
+}
+
+export async function checkNativeBiometricSupport(): Promise<{
+  available: boolean;
+  status: 'AVAILABLE' | 'NONE_ENROLLED' | 'UNSUPPORTED';
+}> {
+  if (!isNativeAndroid()) {
+    return { available: false, status: 'UNSUPPORTED' };
+  }
+  try {
+    return await SaverlyNative.checkBiometricSupport();
+  } catch {
+    return { available: false, status: 'UNSUPPORTED' };
+  }
+}
+
+export async function authenticateNativeBiometric(options?: {
+  title?: string;
+  subtitle?: string;
+  negativeText?: string;
+}): Promise<NativeBiometricResult> {
+  if (!isNativeAndroid()) {
+    return { ok: false, error: 'Bukan perangkat Android native' };
+  }
+  try {
+    return await SaverlyNative.authenticateBiometric(options);
+  } catch {
+    return { ok: false, error: 'Gagal membuka verifikasi sidik jari' };
+  }
 }
 
 export async function setNativeForegroundService(enabled: boolean): Promise<void> {
@@ -127,7 +225,17 @@ export async function fetchNativeMessages(): Promise<{
 } | null> {
   if (!isNativeAndroid()) return null;
   try {
-    return await SaverlyNative.getMessages();
+    const res = await SaverlyNative.getMessages();
+    return {
+      messages: (res.messages || []).map((m) => ({
+        ...m,
+        avatarUrl:
+          m.avatarPath && m.avatarPath.trim().length > 0
+            ? Capacitor.convertFileSrc(m.avatarPath)
+            : undefined,
+      })),
+      logs: res.logs || [],
+    };
   } catch {
     return null;
   }
@@ -140,6 +248,36 @@ export async function clearNativeConversations(senders: string[]): Promise<void>
   } catch {
     // Ignore
   }
+}
+
+export async function deleteNativeThread(
+  conversationTitle: string,
+  isGroup: boolean
+): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await SaverlyNative.deleteThread({ conversationTitle, isGroup });
+  } catch {
+    // Ignore
+  }
+}
+
+export async function exportNativeChatText(
+  fileName: string,
+  content: string
+): Promise<string | null> {
+  if (!isNativeAndroid()) return null;
+  const res = await SaverlyNative.exportChatText({ fileName, content });
+  return res.message || `Diekspor sebagai ${fileName}`;
+}
+
+export async function shareNativeText(
+  title: string,
+  content: string
+): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  await SaverlyNative.shareText({ title, content });
+  return true;
 }
 
 export async function clearNativeAllMessages(): Promise<void> {

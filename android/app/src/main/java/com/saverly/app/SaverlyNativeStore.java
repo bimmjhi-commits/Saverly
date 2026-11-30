@@ -15,15 +15,19 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 public class SaverlyNativeStore extends SQLiteOpenHelper {
 
     private static final String DB_NAME = "saverly_native.db";
-    private static final int DB_VERSION = 1;
+    private static final int DB_VERSION = 2;
     private static final String PREFS_NAME = "saverly_native_prefs";
 
     private static final String TABLE_MESSAGES = "saved_messages";
     private static final String TABLE_LOGS = "activity_logs";
+
+    private static final Pattern GROUP_COUNT_SUFFIX =
+        Pattern.compile("\\s*\\(\\d+\\s+(?:pesan|messages?)\\)\\s*$", Pattern.CASE_INSENSITIVE);
 
     private static SaverlyNativeStore instance;
     private final Context appContext;
@@ -53,7 +57,8 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
                 "is_deleted INTEGER NOT NULL DEFAULT 0," +
                 "is_pinned INTEGER NOT NULL DEFAULT 0," +
                 "timestamp INTEGER NOT NULL," +
-                "notification_key TEXT NOT NULL" +
+                "notification_key TEXT NOT NULL," +
+                "avatar_path TEXT NOT NULL DEFAULT ''" +
             ")"
         );
         db.execSQL(
@@ -69,11 +74,47 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
 
     @Override
     public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
-        // Keep data intact across schema checks
+        ensureAvatarColumn(db);
+    }
+
+    @Override
+    public void onOpen(SQLiteDatabase db) {
+        super.onOpen(db);
+        ensureAvatarColumn(db);
+    }
+
+    private void ensureAvatarColumn(SQLiteDatabase db) {
+        boolean hasCol = false;
+        Cursor c = db.rawQuery("PRAGMA table_info(" + TABLE_MESSAGES + ")", null);
+        while (c.moveToNext()) {
+            String colName = c.getString(c.getColumnIndexOrThrow("name"));
+            if ("avatar_path".equals(colName)) {
+                hasCol = true;
+                break;
+            }
+        }
+        c.close();
+        if (!hasCol) {
+            db.execSQL("ALTER TABLE " + TABLE_MESSAGES + " ADD COLUMN avatar_path TEXT NOT NULL DEFAULT ''");
+        }
+    }
+
+    public static String normalizeConversationTitle(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        return GROUP_COUNT_SUFFIX.matcher(trimmed).replaceAll("").trim();
     }
 
     public SharedPreferences getPrefs() {
         return appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+    }
+
+    public String getSafStatusesUri() {
+        return getPrefs().getString("safStatusesTreeUri", "");
+    }
+
+    public void setSafStatusesUri(String uriStr) {
+        getPrefs().edit().putString("safStatusesTreeUri", uriStr != null ? uriStr : "").apply();
     }
 
     public synchronized void syncSettingsJson(String rawJson) {
@@ -152,6 +193,8 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
         public String deletedOriginalText;
         public String matchedKeyword;
         public String sender;
+        public String conversationTitle;
+        public boolean isGroup;
         public String text;
     }
 
@@ -162,7 +205,8 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
         String conversationTitle,
         boolean isGroupExtra,
         long postTimeMs,
-        String notifKey
+        String notifKey,
+        String avatarPath
     ) {
         ProcessResult result = new ProcessResult();
         SharedPreferences prefs = getPrefs();
@@ -186,19 +230,31 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
             return result;
         }
 
-        String convTitle = conversationTitle != null ? conversationTitle.trim() : "";
-        boolean isGroup = isGroupExtra || (!convTitle.isEmpty() && !convTitle.equals(title)) || title.contains(":");
+        String convTitleRaw = conversationTitle != null ? conversationTitle.trim() : "";
+        boolean isGroup = isGroupExtra
+            || (!convTitleRaw.isEmpty() && !normalizeConversationTitle(convTitleRaw).equals(normalizeConversationTitle(title)))
+            || title.contains(":");
+
         if (isGroup && !prefs.getBoolean("saveGroupMessages", true)) {
             return result;
         }
 
         String normalizedSender = title;
-        String normalizedConversation = convTitle.isEmpty() ? title : convTitle;
-        if (title.contains(":") && convTitle.isEmpty()) {
+        String normalizedConversation = normalizeConversationTitle(convTitleRaw.isEmpty() ? title : convTitleRaw);
+        if (title.contains(":")) {
             int idx = title.indexOf(':');
-            normalizedConversation = title.substring(0, idx).trim();
-            String after = title.substring(idx + 1).trim();
-            normalizedSender = after.isEmpty() ? normalizedConversation : after;
+            String beforeColon = normalizeConversationTitle(title.substring(0, idx));
+            String afterColon = title.substring(idx + 1).trim();
+            if (!beforeColon.isEmpty()) {
+                if (convTitleRaw.isEmpty()) {
+                    normalizedConversation = beforeColon;
+                }
+                normalizedSender = afterColon.isEmpty() ? normalizedConversation : afterColon;
+            }
+        }
+        if (!isGroup) {
+            normalizedSender = normalizeConversationTitle(normalizedSender);
+            normalizedConversation = normalizedSender;
         }
 
         long now = postTimeMs > 0 ? postTimeMs : System.currentTimeMillis();
@@ -210,6 +266,18 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
             int days = prefs.getInt("autoDeleteDays", 30);
             long cutoff = now - (long) days * 24L * 60L * 60L * 1000L;
             db.delete(TABLE_MESSAGES, "timestamp < ?", new String[]{String.valueOf(cutoff)});
+        }
+
+        String safeAvatar = avatarPath != null ? avatarPath : "";
+        if (!safeAvatar.isEmpty()) {
+            ContentValues avatarUpdate = new ContentValues();
+            avatarUpdate.put("avatar_path", safeAvatar);
+            db.update(
+                TABLE_MESSAGES,
+                avatarUpdate,
+                "conversation_title = ? AND is_group = ?",
+                new String[]{normalizedConversation, isGroup ? "1" : "0"}
+            );
         }
 
         if (isDeletedNotificationText(text)) {
@@ -245,6 +313,8 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
             result.markedDeleted = true;
             result.deletedOriginalText = originalText;
             result.sender = normalizedSender;
+            result.conversationTitle = normalizedConversation;
+            result.isGroup = isGroup;
             result.text = originalText;
             return result;
         }
@@ -254,8 +324,8 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
         Cursor dupCursor = db.query(
             TABLE_MESSAGES,
             new String[]{"id"},
-            "sender = ? AND text = ? AND timestamp >= ?",
-            new String[]{normalizedSender, text, String.valueOf(recentCutoff)},
+            "sender = ? AND conversation_title = ? AND text = ? AND timestamp >= ?",
+            new String[]{normalizedSender, normalizedConversation, text, String.valueOf(recentCutoff)},
             null,
             null,
             null,
@@ -277,6 +347,7 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
         msgValues.put("is_pinned", 0);
         msgValues.put("timestamp", now);
         msgValues.put("notification_key", notifKey != null ? notifKey : ("native_" + now));
+        msgValues.put("avatar_path", safeAvatar);
         db.insert(TABLE_MESSAGES, null, msgValues);
 
         insertLog(db, dateKey, "pesan", "Pesan tersimpan dari " + normalizedSender, now);
@@ -291,25 +362,34 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
 
         result.savedOrUpdated = true;
         result.sender = normalizedSender;
+        result.conversationTitle = normalizedConversation;
+        result.isGroup = isGroup;
         result.text = text;
         return result;
     }
 
-    public synchronized void recordAutoResponseLog(String sender, String conversationTitle, String reply, String packageName) {
+    public synchronized void recordAutoResponseLog(
+        String sender,
+        String conversationTitle,
+        boolean isGroup,
+        String reply,
+        String packageName
+    ) {
         long now = System.currentTimeMillis();
         String dateKey = new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date(now));
         SQLiteDatabase db = getWritableDatabase();
 
         ContentValues msgValues = new ContentValues();
         msgValues.put("sender", "Anda (Auto Response)");
-        msgValues.put("conversation_title", conversationTitle);
+        msgValues.put("conversation_title", normalizeConversationTitle(conversationTitle));
         msgValues.put("text", reply);
         msgValues.put("package_name", normalizePackage(packageName));
-        msgValues.put("is_group", 0);
+        msgValues.put("is_group", isGroup ? 1 : 0);
         msgValues.put("is_deleted", 0);
         msgValues.put("is_pinned", 0);
         msgValues.put("timestamp", now);
         msgValues.put("notification_key", "auto_" + now);
+        msgValues.put("avatar_path", "");
         db.insert(TABLE_MESSAGES, null, msgValues);
 
         insertLog(db, dateKey, "auto_response", "Auto-response ke " + sender + ": \"" + reply + "\"", now);
@@ -368,7 +448,7 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
                 JSONObject o = new JSONObject();
                 o.put("id", c.getLong(c.getColumnIndexOrThrow("id")));
                 o.put("sender", c.getString(c.getColumnIndexOrThrow("sender")));
-                o.put("conversationTitle", c.getString(c.getColumnIndexOrThrow("conversation_title")));
+                o.put("conversationTitle", normalizeConversationTitle(c.getString(c.getColumnIndexOrThrow("conversation_title"))));
                 o.put("text", c.getString(c.getColumnIndexOrThrow("text")));
                 o.put("packageName", c.getString(c.getColumnIndexOrThrow("package_name")));
                 o.put("isGroup", c.getInt(c.getColumnIndexOrThrow("is_group")) == 1);
@@ -376,6 +456,8 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
                 o.put("isPinned", c.getInt(c.getColumnIndexOrThrow("is_pinned")) == 1);
                 o.put("timestamp", c.getLong(c.getColumnIndexOrThrow("timestamp")));
                 o.put("notificationKey", c.getString(c.getColumnIndexOrThrow("notification_key")));
+                int avatarIdx = c.getColumnIndex("avatar_path");
+                o.put("avatarPath", avatarIdx >= 0 ? c.getString(avatarIdx) : "");
                 arr.put(o);
             } catch (Exception ignored) {
             }
@@ -416,8 +498,24 @@ public class SaverlyNativeStore extends SQLiteOpenHelper {
         if (senders == null || senders.isEmpty()) return;
         SQLiteDatabase db = getWritableDatabase();
         for (String sender : senders) {
-            db.delete(TABLE_MESSAGES, "sender = ?", new String[]{sender});
+            String norm = normalizeConversationTitle(sender);
+            db.delete(
+                TABLE_MESSAGES,
+                "sender = ? OR conversation_title = ? OR conversation_title = ? OR conversation_title LIKE ?",
+                new String[]{sender, sender, norm, norm + " (%"}
+            );
         }
+    }
+
+    public synchronized void deleteThread(String conversationTitle, boolean isGroup) {
+        if (conversationTitle == null || conversationTitle.trim().isEmpty()) return;
+        SQLiteDatabase db = getWritableDatabase();
+        String norm = normalizeConversationTitle(conversationTitle);
+        db.delete(
+            TABLE_MESSAGES,
+            "(conversation_title = ? OR conversation_title = ? OR conversation_title LIKE ?) AND is_group = ?",
+            new String[]{conversationTitle, norm, norm + " (%", isGroup ? "1" : "0"}
+        );
     }
 
     public synchronized void clearAllMessages() {
