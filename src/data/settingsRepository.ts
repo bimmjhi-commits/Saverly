@@ -51,7 +51,7 @@ export const DEFAULT_SETTINGS: SaverlySettingsState = {
   lockPinLength: 4,
   biometricEnabled: false,
   biometricAutoPrompt: true,
-  listenerEnabled: true,
+  listenerEnabled: false,
   mediaPermGranted: false,
 };
 
@@ -142,7 +142,7 @@ export function loadSettings(): SaverlySettingsState {
       lockPinLength,
       biometricEnabled: parsed.biometricEnabled ?? (lockPrimaryMethod === 'BIOMETRIC'),
       biometricAutoPrompt: parsed.biometricAutoPrompt ?? true,
-      listenerEnabled: parsed.listenerEnabled ?? true,
+      listenerEnabled: parsed.listenerEnabled ?? false,
       mediaPermGranted: parsed.mediaPermGranted ?? false,
     };
   } catch {

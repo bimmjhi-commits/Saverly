@@ -15,6 +15,7 @@ import androidx.activity.result.ActivityResult;
 import androidx.annotation.NonNull;
 import androidx.biometric.BiometricManager;
 import androidx.biometric.BiometricPrompt;
+import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import androidx.fragment.app.FragmentActivity;
 
@@ -30,6 +31,7 @@ import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
 import org.json.JSONArray;
+import org.json.JSONObject;
 
 import java.io.File;
 import java.lang.ref.WeakReference;
@@ -68,7 +70,9 @@ import java.util.concurrent.atomic.AtomicInteger;
 )
 public class SaverlyPlugin extends Plugin {
 
+    public static final int REQ_POST_NOTIFICATIONS = 42013;
     private static WeakReference<SaverlyPlugin> activeInstance = new WeakReference<>(null);
+    private static PluginCall pendingPostNotifCall = null;
 
     @Override
     public void load() {
@@ -83,10 +87,25 @@ public class SaverlyPlugin extends Plugin {
         }
     }
 
+    public static void onPostNotifRequestResult(int requestCode) {
+        if (requestCode != REQ_POST_NOTIFICATIONS) return;
+        PluginCall call;
+        synchronized (SaverlyPlugin.class) {
+            call = pendingPostNotifCall;
+            pendingPostNotifCall = null;
+        }
+        SaverlyPlugin plugin = activeInstance.get();
+        if (call != null && plugin != null) {
+            call.resolve(plugin.buildPermissionsSnapshot());
+        }
+    }
+
     private JSObject buildPermissionsSnapshot() {
         String bioStatus = SaverlyMediaHelper.getBiometricStatus(getContext());
+        boolean listenerEnabled = SaverlyMediaHelper.isNotificationListenerEnabled(getContext());
         JSObject ret = new JSObject();
-        ret.put("notificationListener", SaverlyMediaHelper.isNotificationListenerEnabled(getContext()));
+        ret.put("notificationListener", listenerEnabled);
+        ret.put("listenerConnected", listenerEnabled && SaverlyNotificationService.isListenerConnected());
         ret.put("allFilesAccess", SaverlyMediaHelper.hasAllFilesAccess(getContext()));
         ret.put("readMediaImages", SaverlyMediaHelper.hasReadMediaImagesPermission(getContext()));
         ret.put("readMediaVideo", SaverlyMediaHelper.hasReadMediaVideoPermission(getContext()));
@@ -202,7 +221,20 @@ public class SaverlyPlugin extends Plugin {
 
     @PluginMethod
     public void requestPostNotificationsPermission(PluginCall call) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+            && !SaverlyMediaHelper.hasPostNotificationsPermission(getContext())) {
+            Activity activity = getActivity();
+            if (activity != null) {
+                synchronized (SaverlyPlugin.class) {
+                    pendingPostNotifCall = call;
+                }
+                ActivityCompat.requestPermissions(
+                    activity,
+                    new String[]{ Manifest.permission.POST_NOTIFICATIONS },
+                    REQ_POST_NOTIFICATIONS
+                );
+                return;
+            }
             requestPermissionForAlias("notifications", call, "onSimplePostNotifResult");
         } else {
             call.resolve(buildPermissionsSnapshot());
@@ -679,6 +711,24 @@ public class SaverlyPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void scanStatusesPaged(PluginCall call) {
+        int offset = call.getInt("offset", 0);
+        int limit = call.getInt("limit", 20);
+        getBridge().execute(() -> {
+            JSONObject page = SaverlyMediaHelper.scanWhatsAppStatusesPaged(getContext(), offset, limit);
+            JSObject ret = new JSObject();
+            try {
+                ret.put("items", new JSArray(page.optJSONArray("items").toString()));
+            } catch (Exception e) {
+                ret.put("items", new JSArray());
+            }
+            ret.put("totalCount", page.optInt("totalCount", 0));
+            ret.put("hasMore", page.optBoolean("hasMore", false));
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
     public void scanAllMedia(PluginCall call) {
         getBridge().execute(() -> {
             JSONArray items = SaverlyMediaHelper.scanAllWhatsAppMedia(getContext());
@@ -721,9 +771,44 @@ public class SaverlyPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void getPhotoThumbnail(PluginCall call) {
+        String sourcePath = call.getString("sourcePath", "");
+        if (sourcePath == null || sourcePath.trim().isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("thumbnailUri", "");
+            call.resolve(ret);
+            return;
+        }
+        getBridge().execute(() -> {
+            String thumbUri = SaverlyMediaHelper.getOrGeneratePhotoThumbnail(getContext(), sourcePath);
+            JSObject ret = new JSObject();
+            ret.put("thumbnailUri", thumbUri != null ? thumbUri : "");
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void precacheStatusVideos(PluginCall call) {
+        JSArray arr = call.getArray("paths");
+        List<String> paths = new ArrayList<>();
+        if (arr != null) {
+            int max = Math.min(2, arr.length());
+            for (int i = 0; i < max; i++) {
+                String p = arr.optString(i, "");
+                if (!p.trim().isEmpty()) {
+                    paths.add(p.trim());
+                }
+            }
+        }
+        SaverlyExoPlayerPool.getInstance().precacheNextTwoVideos(getContext(), paths);
+        call.resolve();
+    }
+
+    @PluginMethod
     public void openNativeVideoPlayer(PluginCall call) {
         String videoPath = call.getString("videoPath", "");
         String videoName = call.getString("videoName", "Video WhatsApp");
+        String thumbPath = call.getString("thumbPath", "");
         if (videoPath == null || videoPath.trim().isEmpty()) {
             call.reject("Path video tidak ditemukan.");
             return;
@@ -737,6 +822,9 @@ public class SaverlyPlugin extends Plugin {
             Intent intent = new Intent(activity, SaverlyVideoPlayerActivity.class);
             intent.putExtra(SaverlyVideoPlayerActivity.EXTRA_VIDEO_PATH, videoPath);
             intent.putExtra(SaverlyVideoPlayerActivity.EXTRA_VIDEO_NAME, videoName);
+            if (thumbPath != null && !thumbPath.trim().isEmpty()) {
+                intent.putExtra(SaverlyVideoPlayerActivity.EXTRA_THUMB_PATH, thumbPath);
+            }
             activity.startActivity(intent);
             JSObject ret = new JSObject();
             ret.put("ok", true);

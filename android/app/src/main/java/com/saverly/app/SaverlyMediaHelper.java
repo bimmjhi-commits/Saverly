@@ -22,6 +22,7 @@ import android.provider.Settings;
 import android.util.Size;
 
 import androidx.biometric.BiometricManager;
+import androidx.core.app.NotificationManagerCompat;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
@@ -43,12 +44,26 @@ import java.util.Set;
 
 public class SaverlyMediaHelper {
 
+    private static final int GRID_THUMB_MAX_EDGE = 300;
+
     public static boolean isNotificationListenerEnabled(Context context) {
-        String flat = Settings.Secure.getString(
-            context.getContentResolver(),
-            "enabled_notification_listeners"
-        );
-        return flat != null && flat.contains(context.getPackageName());
+        if (context == null) return false;
+        try {
+            Set<String> pkgs = NotificationManagerCompat.getEnabledListenerPackages(context);
+            if (pkgs != null && pkgs.contains(context.getPackageName())) {
+                return true;
+            }
+        } catch (Exception ignored) {
+        }
+        try {
+            String flat = Settings.Secure.getString(
+                context.getContentResolver(),
+                "enabled_notification_listeners"
+            );
+            return flat != null && flat.contains(context.getPackageName());
+        } catch (Exception ignored) {
+            return false;
+        }
     }
 
     public static boolean hasAllFilesAccess(Context context) {
@@ -143,6 +158,42 @@ public class SaverlyMediaHelper {
     }
 
     public static JSONArray scanWhatsAppStatuses(Context context) {
+        List<JSONObject> allItems = collectAllStatusJson(context);
+        JSONArray arr = new JSONArray();
+        for (JSONObject item : allItems) {
+            arr.put(item);
+        }
+        return arr;
+    }
+
+    public static JSONObject scanWhatsAppStatusesPaged(Context context, int offset, int limit) {
+        JSONObject result = new JSONObject();
+        try {
+            List<JSONObject> allItems = collectAllStatusJson(context);
+            int total = allItems.size();
+            int safeOffset = Math.max(0, Math.min(offset, total));
+            int safeLimit = Math.max(1, Math.min(limit, 50));
+            int end = Math.min(total, safeOffset + safeLimit);
+
+            JSONArray pageArr = new JSONArray();
+            for (int i = safeOffset; i < end; i++) {
+                pageArr.put(allItems.get(i));
+            }
+            result.put("items", pageArr);
+            result.put("totalCount", total);
+            result.put("hasMore", end < total);
+        } catch (Exception ignored) {
+            try {
+                result.put("items", new JSONArray());
+                result.put("totalCount", 0);
+                result.put("hasMore", false);
+            } catch (Exception ignored2) {
+            }
+        }
+        return result;
+    }
+
+    private static List<JSONObject> collectAllStatusJson(Context context) {
         File root = Environment.getExternalStorageDirectory();
         String[] statusPaths = new String[]{
             "Android/media/com.whatsapp/WhatsApp/Media/.Statuses",
@@ -160,16 +211,31 @@ public class SaverlyMediaHelper {
             collectFiles(dir, 1, foundFiles, seenPaths, true, null);
         }
 
-        Collections.sort(foundFiles, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        JSONArray arr = toJsonArray(context, foundFiles, true, null);
+        List<JSONObject> items = new ArrayList<>(foundFiles.size());
         for (File f : foundFiles) {
             seenNames.add(f.getName());
+            JSONObject obj = buildFileJson(context, f, true, null);
+            if (obj != null) {
+                items.add(obj);
+            }
         }
 
         if (context != null && hasSafStatusesPermission(context)) {
-            appendSafStatusItems(context, arr, seenNames);
+            JSONArray safArr = new JSONArray();
+            appendSafStatusItems(context, safArr, seenNames);
+            for (int i = 0; i < safArr.length(); i++) {
+                JSONObject safObj = safArr.optJSONObject(i);
+                if (safObj != null) {
+                    items.add(safObj);
+                }
+            }
         }
-        return arr;
+
+        Collections.sort(items, (a, b) -> Long.compare(
+            b.optLong("lastModifiedMs", 0L),
+            a.optLong("lastModifiedMs", 0L)
+        ));
+        return items;
     }
 
     private static void appendSafStatusItems(Context context, JSONArray out, Set<String> seenNames) {
@@ -222,6 +288,12 @@ public class SaverlyMediaHelper {
                     obj.put("category", isVideo ? "VIDEO" : "PHOTO");
                     obj.put("sizeBytes", size);
                     obj.put("lastModifiedMs", modified > 0 ? modified : System.currentTimeMillis());
+                    String cachedThumb = isVideo
+                        ? findCachedVideoThumbnailUri(context, docUri.toString())
+                        : findCachedPhotoThumbnailUri(context, docUri.toString());
+                    if (cachedThumb != null) {
+                        obj.put("thumbnailUri", cachedThumb);
+                    }
                     out.put(obj);
                     seenNames.add(name);
                 }
@@ -602,13 +674,14 @@ public class SaverlyMediaHelper {
             obj.put("lastModifiedMs", file.lastModified());
 
             if (isVideo) {
-                double durSec = extractVideoDurationSec(file);
-                if (durSec > 0) {
-                    obj.put("durationSec", durSec);
-                }
                 String cachedThumb = findCachedVideoThumbnailUri(context, file.getAbsolutePath());
                 if (cachedThumb != null) {
                     obj.put("thumbnailUri", cachedThumb);
+                }
+            } else if ("PHOTO".equals(category) || "PROFILE".equals(category)) {
+                String cachedPhotoThumb = findCachedPhotoThumbnailUri(context, file.getAbsolutePath());
+                if (cachedPhotoThumb != null) {
+                    obj.put("thumbnailUri", cachedPhotoThumb);
                 }
             }
             return obj;
@@ -636,7 +709,19 @@ public class SaverlyMediaHelper {
             dir.mkdirs();
         }
         String cleanKey = Integer.toHexString(normalized.hashCode()) + "_" + normalized.length();
-        return new File(dir, "vt_" + cleanKey + ".jpg");
+        return new File(dir, "vt300_" + cleanKey + ".jpg");
+    }
+
+    private static File getPhotoThumbCacheFile(Context context, String sourcePath) {
+        String normalized = normalizeLocalPath(sourcePath);
+        if (context == null || normalized.isEmpty()) return null;
+        File dir = new File(context.getCacheDir(), "photo_thumbs");
+        if (!dir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        String cleanKey = Integer.toHexString(normalized.hashCode()) + "_" + normalized.length();
+        return new File(dir, "pt300_" + cleanKey + ".jpg");
     }
 
     public static String findCachedVideoThumbnailUri(Context context, String sourcePath) {
@@ -645,6 +730,88 @@ public class SaverlyMediaHelper {
             return Uri.fromFile(thumb).toString();
         }
         return null;
+    }
+
+    public static String findCachedPhotoThumbnailUri(Context context, String sourcePath) {
+        File thumb = getPhotoThumbCacheFile(context, sourcePath);
+        if (thumb != null && thumb.exists() && thumb.length() > 0) {
+            return Uri.fromFile(thumb).toString();
+        }
+        return null;
+    }
+
+    public static String getOrGeneratePhotoThumbnail(Context context, String sourcePath) {
+        String normalizedPath = normalizeLocalPath(sourcePath);
+        if (context == null || normalizedPath.isEmpty()) return null;
+
+        File thumbFile = getPhotoThumbCacheFile(context, normalizedPath);
+        if (thumbFile != null && thumbFile.exists() && thumbFile.length() > 0) {
+            return Uri.fromFile(thumbFile).toString();
+        }
+
+        try {
+            BitmapFactory.Options boundsOpts = new BitmapFactory.Options();
+            boundsOpts.inJustDecodeBounds = true;
+            if (normalizedPath.startsWith("content://")) {
+                try (InputStream is = context.getContentResolver().openInputStream(Uri.parse(normalizedPath))) {
+                    if (is == null) return null;
+                    BitmapFactory.decodeStream(is, null, boundsOpts);
+                }
+            } else {
+                File f = new File(normalizedPath);
+                if (!f.exists()) return null;
+                BitmapFactory.decodeFile(f.getAbsolutePath(), boundsOpts);
+            }
+
+            int inSampleSize = 1;
+            int w = boundsOpts.outWidth;
+            int h = boundsOpts.outHeight;
+            if (w > GRID_THUMB_MAX_EDGE || h > GRID_THUMB_MAX_EDGE) {
+                int halfW = w / 2;
+                int halfH = h / 2;
+                while ((halfW / inSampleSize) >= GRID_THUMB_MAX_EDGE
+                    && (halfH / inSampleSize) >= GRID_THUMB_MAX_EDGE) {
+                    inSampleSize *= 2;
+                }
+            }
+
+            BitmapFactory.Options decodeOpts = new BitmapFactory.Options();
+            decodeOpts.inSampleSize = Math.max(1, inSampleSize);
+            decodeOpts.inPreferredConfig = Bitmap.Config.RGB_565;
+
+            Bitmap decoded;
+            if (normalizedPath.startsWith("content://")) {
+                try (InputStream is = context.getContentResolver().openInputStream(Uri.parse(normalizedPath))) {
+                    if (is == null) return null;
+                    decoded = BitmapFactory.decodeStream(is, null, decodeOpts);
+                }
+            } else {
+                decoded = BitmapFactory.decodeFile(normalizedPath, decodeOpts);
+            }
+            if (decoded == null || thumbFile == null) return null;
+
+            Bitmap scaled = decoded;
+            int dw = decoded.getWidth();
+            int dh = decoded.getHeight();
+            if (dw > GRID_THUMB_MAX_EDGE || dh > GRID_THUMB_MAX_EDGE) {
+                float ratio = Math.min((float) GRID_THUMB_MAX_EDGE / dw, (float) GRID_THUMB_MAX_EDGE / dh);
+                scaled = Bitmap.createScaledBitmap(
+                    decoded,
+                    Math.max(1, Math.round(dw * ratio)),
+                    Math.max(1, Math.round(dh * ratio)),
+                    true
+                );
+            }
+            try (FileOutputStream out = new FileOutputStream(thumbFile)) {
+                scaled.compress(Bitmap.CompressFormat.JPEG, 78, out);
+                out.flush();
+            }
+            if (scaled != decoded) scaled.recycle();
+            decoded.recycle();
+            return Uri.fromFile(thumbFile).toString();
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public static String getOrGenerateVideoThumbnail(Context context, String sourcePath) {
@@ -683,14 +850,14 @@ public class SaverlyMediaHelper {
                 if (normalizedPath.startsWith("content://") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     frame = context.getContentResolver().loadThumbnail(
                         Uri.parse(normalizedPath),
-                        new Size(480, 480),
+                        new Size(GRID_THUMB_MAX_EDGE, GRID_THUMB_MAX_EDGE),
                         null
                     );
                 } else if (!normalizedPath.startsWith("content://")) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         frame = ThumbnailUtils.createVideoThumbnail(
                             new File(normalizedPath),
-                            new Size(480, 480),
+                            new Size(GRID_THUMB_MAX_EDGE, GRID_THUMB_MAX_EDGE),
                             null
                         );
                     } else {
@@ -709,7 +876,7 @@ public class SaverlyMediaHelper {
         if (frame == null || thumbFile == null) return null;
 
         try {
-            int maxEdge = 480;
+            int maxEdge = GRID_THUMB_MAX_EDGE;
             int w = frame.getWidth();
             int h = frame.getHeight();
             Bitmap scaled = frame;
@@ -723,7 +890,7 @@ public class SaverlyMediaHelper {
                 );
             }
             try (FileOutputStream out = new FileOutputStream(thumbFile)) {
-                scaled.compress(Bitmap.CompressFormat.JPEG, 82, out);
+                scaled.compress(Bitmap.CompressFormat.JPEG, 78, out);
                 out.flush();
             }
             if (scaled != frame) scaled.recycle();

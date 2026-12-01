@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   Camera,
   Download,
+  FileUp,
   Image as ImageIcon,
   Loader2,
   Play,
@@ -51,6 +52,7 @@ interface PesanScreenProps {
     mediaType: 'PHOTO' | 'VIDEO' | 'STICKER'
   ) => void;
   onRequestMediaPermission?: () => void;
+  onOpenCaptureModal?: () => void;
   onRefresh: () => void;
   onShowToast: (msg: string) => void;
 }
@@ -438,6 +440,7 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
   onDeleteThread,
   onAttachMessageMedia,
   onRequestMediaPermission,
+  onOpenCaptureModal,
   onRefresh,
   onShowToast,
 }) => {
@@ -1193,22 +1196,36 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
             </p>
             <h1 className="text-[22px] font-bold text-white">Pesan</h1>
           </div>
-          {filtered.length > 0 && (
-            <button
-              type="button"
-              onClick={() => {
-                onClearConversations(
-                  filtered.map((c) => c.conversationTitle)
-                );
-                onShowToast('Pesan dibersihkan');
-              }}
-              aria-label="Hapus pesan"
-              title="Hapus pesan"
-              className="w-10 h-10 rounded-full bg-[#0A0A0A] border border-[#222222] flex items-center justify-center text-[#888888] hover:text-white cursor-pointer shrink-0"
-            >
-              <Trash2 className="w-4 h-4" />
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {onOpenCaptureModal && (
+              <button
+                type="button"
+                onClick={onOpenCaptureModal}
+                aria-label="Impor Chat"
+                title="Impor chat .txt"
+                className="h-10 px-3 rounded-full bg-[#0A0A0A] border border-[#222222] flex items-center gap-1.5 text-xs font-semibold text-[#CCCCCC] hover:text-white cursor-pointer shrink-0"
+              >
+                <FileUp className="w-3.5 h-3.5" />
+                <span>Impor .txt</span>
+              </button>
+            )}
+            {filtered.length > 0 && (
+              <button
+                type="button"
+                onClick={() => {
+                  onClearConversations(
+                    filtered.map((c) => c.conversationTitle)
+                  );
+                  onShowToast('Pesan dibersihkan');
+                }}
+                aria-label="Hapus pesan"
+                title="Hapus pesan"
+                className="w-10 h-10 rounded-full bg-[#0A0A0A] border border-[#222222] flex items-center justify-center text-[#888888] hover:text-white cursor-pointer shrink-0"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            )}
+          </div>
         </div>
 
         {/* Search Bar */}

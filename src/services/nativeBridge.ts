@@ -9,6 +9,7 @@ import {
 
 export interface NativePermissionsStatus {
   notificationListener: boolean;
+  listenerConnected?: boolean;
   allFilesAccess: boolean;
   readMediaImages?: boolean;
   readMediaVideo?: boolean;
@@ -119,6 +120,10 @@ interface SaverlyNativePlugin {
   clearAllMessages(): Promise<void>;
   clearAllLogs(): Promise<void>;
   scanStatuses(): Promise<{ items: NativeMediaRawItem[] }>;
+  scanStatusesPaged(options: {
+    offset: number;
+    limit: number;
+  }): Promise<{ items: NativeMediaRawItem[]; totalCount: number; hasMore: boolean }>;
   scanAllMedia(): Promise<{ items: NativeMediaRawItem[] }>;
   saveMediaToSaverly(options: {
     sourcePath: string;
@@ -129,9 +134,14 @@ interface SaverlyNativePlugin {
   getVideoThumbnail(options: {
     sourcePath: string;
   }): Promise<{ thumbnailUri: string }>;
+  getPhotoThumbnail(options: {
+    sourcePath: string;
+  }): Promise<{ thumbnailUri: string }>;
+  precacheStatusVideos(options: { paths: string[] }): Promise<void>;
   openNativeVideoPlayer(options: {
     videoPath: string;
     videoName: string;
+    thumbPath?: string;
   }): Promise<{ ok: boolean }>;
   shareLocalFile(options: {
     sourcePath: string;
@@ -531,7 +541,42 @@ export async function scanNativeMediaAndStatuses(): Promise<LocalMediaItem[] | n
   }
 }
 
+export async function scanNativeStatusesPaged(
+  offset: number,
+  limit = 20
+): Promise<{
+  items: LocalMediaItem[];
+  totalCount: number;
+  hasMore: boolean;
+} | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    const res = await SaverlyNative.scanStatusesPaged({ offset, limit });
+    return {
+      items: mapRawMediaItems(res?.items ?? []),
+      totalCount: Number(res?.totalCount ?? 0),
+      hasMore: Boolean(res?.hasMore),
+    };
+  } catch {
+    return { items: [], totalCount: 0, hasMore: false };
+  }
+}
+
+export async function precacheNativeStatusVideos(
+  paths: string[]
+): Promise<void> {
+  if (!isNativeAndroid()) return;
+  const cleanPaths = paths.filter((p) => p && p.trim().length > 0).slice(0, 2);
+  if (cleanPaths.length === 0) return;
+  try {
+    await SaverlyNative.precacheStatusVideos({ paths: cleanPaths });
+  } catch {
+    // Ignore precache errors cleanly
+  }
+}
+
 const nativeVideoThumbRequests = new Map<string, Promise<string | null>>();
+const nativePhotoThumbRequests = new Map<string, Promise<string | null>>();
 
 export async function getNativeVideoThumbnail(
   sourcePath?: string
@@ -558,9 +603,35 @@ export async function getNativeVideoThumbnail(
   return task;
 }
 
+export async function getNativePhotoThumbnail(
+  sourcePath?: string
+): Promise<string | null> {
+  if (!isNativeAndroid() || !sourcePath || sourcePath.trim().length === 0) {
+    return null;
+  }
+  const key = sourcePath.trim();
+  const existing = nativePhotoThumbRequests.get(key);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const res = await SaverlyNative.getPhotoThumbnail({ sourcePath: key });
+      const uri = res?.thumbnailUri?.trim();
+      if (!uri) return null;
+      return Capacitor.convertFileSrc(uri);
+    } catch {
+      return null;
+    }
+  })();
+
+  nativePhotoThumbRequests.set(key, task);
+  return task;
+}
+
 export async function openNativeVideoPlayer(
   videoPath?: string,
-  videoName?: string
+  videoName?: string,
+  thumbPath?: string
 ): Promise<boolean> {
   if (!isNativeAndroid() || !videoPath || videoPath.trim().length === 0) {
     return false;
@@ -569,6 +640,7 @@ export async function openNativeVideoPlayer(
     const res = await SaverlyNative.openNativeVideoPlayer({
       videoPath: videoPath.trim(),
       videoName: videoName || 'Video WhatsApp',
+      thumbPath: thumbPath || undefined,
     });
     return Boolean(res?.ok);
   } catch {

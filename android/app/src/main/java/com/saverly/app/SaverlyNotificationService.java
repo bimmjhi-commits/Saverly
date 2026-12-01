@@ -48,9 +48,29 @@ public class SaverlyNotificationService extends NotificationListenerService {
     );
     private static final ExecutorService AUTO_SV_EXECUTOR = Executors.newSingleThreadExecutor();
     private static volatile long lastAutoSvScanMs = 0L;
+    private static volatile boolean listenerConnected = false;
+
+    public static boolean isListenerConnected() {
+        return listenerConnected;
+    }
+
+    @Override
+    public void onListenerConnected() {
+        super.onListenerConnected();
+        listenerConnected = true;
+        SaverlyPlugin.emitNotificationUpdate();
+    }
+
+    @Override
+    public void onListenerDisconnected() {
+        super.onListenerDisconnected();
+        listenerConnected = false;
+        SaverlyPlugin.emitNotificationUpdate();
+    }
 
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
+        listenerConnected = true;
         if (sbn == null) return;
         String pkg = sbn.getPackageName();
         if (pkg == null || !TARGET_PACKAGES.contains(pkg)) return;
@@ -77,6 +97,17 @@ public class SaverlyNotificationService extends NotificationListenerService {
         CharSequence textCs = extras.getCharSequence(Notification.EXTRA_BIG_TEXT);
         if (textCs == null || textCs.length() == 0) {
             textCs = extras.getCharSequence(Notification.EXTRA_TEXT);
+        }
+        if (textCs == null || textCs.length() == 0) {
+            CharSequence[] textLines = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES);
+            if (textLines != null && textLines.length > 0) {
+                for (int i = textLines.length - 1; i >= 0; i--) {
+                    if (textLines[i] != null && textLines[i].length() > 0) {
+                        textCs = textLines[i];
+                        break;
+                    }
+                }
+            }
         }
 
         String rawTitle = titleCs != null ? titleCs.toString() : "";
@@ -385,7 +416,9 @@ public class SaverlyNotificationService extends NotificationListenerService {
             .setAutoCancel(true)
             .setContentIntent(pi);
 
-        nm.notify((int) (System.currentTimeMillis() & 0x7FFFFFFF), builder.build());
+        if (SaverlyMediaHelper.hasPostNotificationsPermission(this)) {
+            nm.notify((int) (System.currentTimeMillis() & 0x7FFFFFFF), builder.build());
+        }
 
         if (vibrate) {
             triggerVibration();

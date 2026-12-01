@@ -404,14 +404,3 @@ function parseExportTimestamp(dateStr: string, timeStr: string): number {
   const dt = new Date(year, month - 1, day, hours, mins, secs);
   return Number.isNaN(dt.getTime()) ? Date.now() : dt.getTime();
 }
-
-export function triggerWebNotification(title: string, body: string): void {
-  if (typeof window === 'undefined' || !('Notification' in window)) return;
-  if (Notification.permission === 'granted') {
-    try {
-      new Notification(title, { body });
-    } catch {
-      // Ignore
-    }
-  }
-}

@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
   Download,
@@ -14,26 +14,33 @@ import { saveMediaItemResult, shareMediaItem } from '../utils/mediaStore';
 import {
   isNativeAndroid,
   openNativeVideoPlayer,
+  precacheNativeStatusVideos,
   requestNativeAllFilesAccess,
 } from '../services/nativeBridge';
 import { VideoPlayerModal } from './VideoPlayerModal';
-import { VideoThumbnail } from './VideoThumbnail';
+import { PhotoThumbnail, VideoThumbnail } from './VideoThumbnail';
 import { ZoomableImage } from './ZoomableImage';
 
 type StatusFilter = 'ALL' | 'PHOTO' | 'VIDEO';
 
+const STATUS_PAGE_SIZE = 20;
+
 interface StatusScreenProps {
   items: LocalMediaItem[];
+  totalCount?: number;
+  hasMore?: boolean;
+  loadingMore?: boolean;
   mediaPermGranted: boolean;
   mediaFolderEnabled: boolean;
   onFilesSelected: (files: FileList, isStatus?: boolean) => void;
   onRefresh: () => Promise<number | void> | void;
+  onLoadMore?: () => Promise<void> | void;
   onExcludeAutoSvCreator?: (creatorName: string) => void;
   onShowToast: (msg: string) => void;
 }
 
 function formatThumbnailDuration(seconds?: number): string {
-  if (seconds == null || !Number.isFinite(seconds) || seconds < 0) return '24J LAGI';
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return 'VIDEO';
   const totalSecs = Math.floor(seconds);
   const mins = Math.floor(totalSecs / 60);
   const secs = totalSecs % 60;
@@ -77,14 +84,19 @@ function deriveStatusCreatorName(item: LocalMediaItem): string {
 
 export const StatusScreen: React.FC<StatusScreenProps> = ({
   items,
+  totalCount,
+  hasMore = false,
+  loadingMore = false,
   mediaPermGranted,
   mediaFolderEnabled,
   onFilesSelected,
   onRefresh,
+  onLoadMore,
   onExcludeAutoSvCreator,
   onShowToast,
 }) => {
   const [filter, setFilter] = useState<StatusFilter>('ALL');
+  const [visibleLimit, setVisibleLimit] = useState<number>(STATUS_PAGE_SIZE);
   const [selectedItem, setSelectedItem] = useState<LocalMediaItem | null>(null);
   const [durationsById, setDurationsById] = useState<Record<string, number>>({});
   const [savingAll, setSavingAll] = useState(false);
@@ -97,6 +109,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
 
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const loadMoreSentinelRef = useRef<HTMLDivElement>(null);
   const longPressTimerRef = useRef<number | null>(null);
   const suppressNextClickRef = useRef(false);
 
@@ -108,9 +121,57 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
     });
   }, [items, filter]);
 
+  const visibleItems = useMemo(
+    () => filtered.slice(0, visibleLimit),
+    [filtered, visibleLimit]
+  );
+
+  const hasMoreClientItems = visibleLimit < filtered.length;
+  const canLoadMore = hasMoreClientItems || hasMore;
+
+  // Reset pagination to 20 when filter changes or items reset
+  useEffect(() => {
+    setVisibleLimit(STATUS_PAGE_SIZE);
+  }, [filter]);
+
+  // Pre-cache ONLY the next 2 unseen video statuses for instant playback
+  useEffect(() => {
+    if (!isNativeAndroid() || visibleItems.length === 0) return;
+    const nextTwoVideos = visibleItems
+      .filter((item) => item.isVideo && item.sizeBytes > 0 && item.filePath)
+      .slice(0, 2)
+      .map((item) => item.filePath as string);
+    if (nextTwoVideos.length > 0) {
+      void precacheNativeStatusVideos(nextTwoVideos);
+    }
+  }, [visibleItems]);
+
+  // Lazy load next 20 items when scrolling near bottom
+  useEffect(() => {
+    const sentinel = loadMoreSentinelRef.current;
+    if (!sentinel || !canLoadMore) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (!entries[0]?.isIntersecting) return;
+        if (hasMoreClientItems) {
+          setVisibleLimit((prev) => prev + STATUS_PAGE_SIZE);
+        } else if (hasMore && onLoadMore && !loadingMore) {
+          setVisibleLimit((prev) => prev + STATUS_PAGE_SIZE);
+          void onLoadMore();
+        }
+      },
+      { rootMargin: '200px' }
+    );
+
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [canLoadMore, hasMoreClientItems, hasMore, onLoadMore, loadingMore]);
+
   const handleManualRefresh = async () => {
     if (refreshing) return;
     setRefreshing(true);
+    setVisibleLimit(STATUS_PAGE_SIZE);
     try {
       const count = await onRefresh();
       onShowToast(
@@ -156,7 +217,11 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
     if (item.isVideo && isNativeAndroid()) {
       const nativePath = item.filePath || item.dataUrl;
       if (nativePath) {
-        const opened = await openNativeVideoPlayer(nativePath, item.name);
+        const opened = await openNativeVideoPlayer(
+          nativePath,
+          item.name,
+          item.thumbnailUrl
+        );
         if (opened) return;
       }
     }
@@ -232,6 +297,11 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
     }
   };
 
+  const displayTotal =
+    filter === 'ALL' && typeof totalCount === 'number' && totalCount > filtered.length
+      ? totalCount
+      : filtered.length;
+
   return (
     <div className="space-y-4 min-h-[75vh] pb-16 bg-[#000000] text-white">
       <input
@@ -266,7 +336,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
       {/* Top Bar / Header */}
       <div className="flex items-center justify-between gap-3 border-b border-[#222222] pb-3">
         <div className="flex items-center gap-2.5">
-          <div className="w-9 h-9 rounded-xl bg-white text-black font-extrabold flex items-center justify-center text-sm tracking-tight shadow-sm">
+          <div className="w-9 h-9 rounded-xl bg-white text-black font-extrabold flex items-center justify-center text-sm tracking-tight">
             S
           </div>
           <span className="text-base font-extrabold tracking-wide text-white">
@@ -277,7 +347,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
         <button
           type="button"
           onClick={handleOpenWhatsApp}
-          className="h-9 px-4 rounded-full bg-white text-black font-bold text-xs hover:bg-neutral-200 transition-colors cursor-pointer shadow-md whitespace-nowrap"
+          className="h-9 px-4 rounded-full bg-white text-black font-bold text-xs hover:bg-neutral-200 transition-colors cursor-pointer whitespace-nowrap"
         >
           Buka WhatsApp
         </button>
@@ -288,7 +358,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
         <div>
           <h1 className="text-2xl font-bold text-white">Status</h1>
           <p className="text-xs font-mono text-[#888888] mt-0.5">
-            Total {filtered.length} file {filter === 'PHOTO' ? 'Foto' : filter === 'VIDEO' ? 'Video' : 'Media'}
+            Total {displayTotal} file {filter === 'PHOTO' ? 'Foto' : filter === 'VIDEO' ? 'Video' : 'Media'}
           </p>
         </div>
 
@@ -334,7 +404,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
               }}
               className={`h-10 rounded-full text-xs font-semibold cursor-pointer transition-colors whitespace-nowrap ${
                 active
-                  ? 'bg-white text-black font-bold shadow-md'
+                  ? 'bg-white text-black font-bold'
                   : 'bg-[#1A1A1A] text-[#888888] hover:text-white border border-[#262626]'
               }`}
             >
@@ -356,7 +426,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
           <button
             type="button"
             onClick={handleTriggerFolderPicker}
-            className="h-11 px-6 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer shadow-lg"
+            className="h-11 px-6 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer"
           >
             BERI IZIN &amp; PILIH FOLDER
           </button>
@@ -382,7 +452,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
             <button
               type="button"
               onClick={handleOpenWhatsApp}
-              className="h-10 px-4 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer shadow-md"
+              className="h-10 px-4 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer"
             >
               Buka WhatsApp
             </button>
@@ -402,7 +472,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
             type="button"
             disabled={savingAll}
             onClick={handleSaveAll}
-            className={`w-full h-12 rounded-xl font-bold text-xs tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-lg ${
+            className={`w-full h-12 rounded-xl font-bold text-xs tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer ${
               allSaved
                 ? 'bg-emerald-600 text-white'
                 : 'bg-white text-black hover:bg-neutral-200'
@@ -418,9 +488,9 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
             </span>
           </button>
 
-          {/* 3-Column Grid */}
+          {/* 3-Column Grid (Paginated 20 items at a time, lightweight cached 300px thumbnails only) */}
           <div className="grid grid-cols-3 gap-2.5">
-            {filtered.map((item) => {
+            {visibleItems.map((item) => {
               const rawDuration = item.durationSec ?? durationsById[item.id];
               const durationText = formatThumbnailDuration(rawDuration);
               const isSaved = Boolean(savedIds[item.id]);
@@ -443,7 +513,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
                   onMouseDown={() => startLongPress(item)}
                   onMouseUp={cancelLongPress}
                   onMouseLeave={cancelLongPress}
-                  className="relative group rounded-[12px] bg-[#121212] border border-[#222222] overflow-hidden aspect-[3/4] hover:border-[#444444] transition-all cursor-pointer flex flex-col justify-between shadow-sm select-none"
+                  className="relative group rounded-[12px] bg-[#121212] border border-[#222222] overflow-hidden aspect-[3/4] hover:border-[#444444] transition-colors cursor-pointer flex flex-col justify-between select-none"
                 >
                   <div className="absolute inset-0 bg-[#0A0A0A] flex items-center justify-center overflow-hidden pointer-events-none">
                     {isIncomplete ? (
@@ -468,53 +538,52 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
                         }}
                       />
                     ) : (
-                      <img
-                        src={item.dataUrl}
-                        alt={item.name}
-                        className="w-full h-full object-cover"
+                      <PhotoThumbnail
+                        item={item}
+                        className="w-full h-full object-cover pointer-events-none"
                       />
                     )}
                   </div>
 
-                  {/* Top-Right Download Button */}
+                  {/* Top-Right Download Button (solid bg, zero blur) */}
                   <div className="absolute top-2 right-2 z-10">
                     <button
                       type="button"
                       disabled={isSaving}
                       aria-label={isSaved ? 'Tersimpan' : 'Unduh'}
                       onClick={(e) => void handleSaveSingle(item, e)}
-                      className={`w-8 h-8 rounded-full backdrop-blur-md border flex items-center justify-center cursor-pointer shadow ${
+                      className={`w-8 h-8 rounded-full border flex items-center justify-center cursor-pointer ${
                         isSaved
                           ? 'bg-emerald-600 border-emerald-400 text-white'
-                          : 'bg-black/60 border-white/20 text-white hover:bg-black/85'
+                          : 'bg-[#0A0A0A]/90 border-[#333333] text-white hover:bg-[#1A1A1A]'
                       }`}
                     >
                       {isSaved ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
                     </button>
                   </div>
 
-                  {/* Video overlays or bottom badges */}
+                  {/* Video overlays or bottom badges (solid bg, zero blur) */}
                   {item.isVideo ? (
                     <>
-                      <div className="absolute inset-0 bg-black/25 flex items-center justify-center pointer-events-none">
-                        <div className="w-9 h-9 rounded-full bg-black/70 border border-white/30 flex items-center justify-center text-white shadow">
+                      <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                        <div className="w-9 h-9 rounded-full bg-[#0A0A0A]/85 border border-white/30 flex items-center justify-center text-white">
                           <Play className="w-4 h-4 fill-white ml-0.5" />
                         </div>
                       </div>
                       <div className="absolute bottom-2 left-2 z-10">
-                        <span className="px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-sm text-[9px] font-mono font-bold text-white tracking-wide">
+                        <span className="px-1.5 py-0.5 rounded bg-[#0A0A0A]/90 text-[9px] font-mono font-bold text-white tracking-wide">
                           VIDEO
                         </span>
                       </div>
                       <div className="absolute bottom-2 right-2 z-10">
-                        <span className="px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-sm text-[9px] font-mono font-bold text-white tracking-wider">
+                        <span className="px-1.5 py-0.5 rounded bg-[#0A0A0A]/90 text-[9px] font-mono font-bold text-white tracking-wider">
                           {durationText}
                         </span>
                       </div>
                     </>
                   ) : (
                     <div className="absolute bottom-2 left-2 z-10">
-                      <span className="px-1.5 py-0.5 rounded bg-black/75 backdrop-blur-sm text-[9px] font-mono font-bold text-white tracking-wide">
+                      <span className="px-1.5 py-0.5 rounded bg-[#0A0A0A]/90 text-[9px] font-mono font-bold text-white tracking-wide">
                         FOTO
                       </span>
                     </div>
@@ -523,6 +592,27 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
               );
             })}
           </div>
+
+          {/* Pagination Sentinel / Load More */}
+          {canLoadMore && (
+            <div ref={loadMoreSentinelRef} className="pt-2 flex justify-center">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => {
+                  if (hasMoreClientItems) {
+                    setVisibleLimit((prev) => prev + STATUS_PAGE_SIZE);
+                  } else if (hasMore && onLoadMore) {
+                    setVisibleLimit((prev) => prev + STATUS_PAGE_SIZE);
+                    void onLoadMore();
+                  }
+                }}
+                className="h-10 px-5 rounded-xl bg-[#121212] border border-[#262626] text-xs font-semibold text-white hover:bg-[#1A1A1A] cursor-pointer disabled:opacity-50"
+              >
+                {loadingMore ? 'Memuat status lainnya...' : 'Muat lebih banyak'}
+              </button>
+            </div>
+          )}
         </div>
       )}
 
@@ -530,7 +620,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
       {contextItem && onExcludeAutoSvCreator && (
         <div
           onClick={() => setContextItem(null)}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+          className="fixed inset-0 z-50 bg-black/85 flex items-end sm:items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
@@ -579,9 +669,9 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
         />
       )}
 
-      {/* Fullscreen Zoomable Photo Lightbox */}
+      {/* Fullscreen Zoomable Photo Lightbox (Full resolution loads ONLY when opened) */}
       {selectedItem && !selectedItem.isVideo && (
-        <div className="fixed inset-0 z-50 bg-black/95 flex flex-col justify-between p-4">
+        <div className="fixed inset-0 z-50 bg-[#0A0A0A] flex flex-col justify-between p-4">
           <div className="flex items-center justify-between border-b border-[#222222] pb-3">
             <div className="min-w-0">
               <p className="text-sm font-bold text-white truncate">
@@ -610,7 +700,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
               type="button"
               disabled={Boolean(savingIds[selectedItem.id])}
               onClick={() => void handleSaveSingle(selectedItem)}
-              className={`h-12 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg whitespace-nowrap transition-colors ${
+              className={`h-12 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap transition-colors ${
                 savedIds[selectedItem.id]
                   ? 'bg-emerald-600 text-white'
                   : 'bg-white text-black hover:bg-neutral-200'
@@ -632,7 +722,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
                 const res = await shareMediaItem(selectedItem);
                 onShowToast(res.message);
               }}
-              className="h-12 rounded-xl bg-[#121212] border border-[#262626] text-white font-bold text-xs flex items-center justify-center gap-2 hover:bg-[#1a1a1a] cursor-pointer shadow-lg whitespace-nowrap"
+              className="h-12 rounded-xl bg-[#121212] border border-[#262626] text-white font-bold text-xs flex items-center justify-center gap-2 hover:bg-[#1a1a1a] cursor-pointer whitespace-nowrap"
             >
               <Share2 className="w-4 h-4" />
               <span>BAGIKAN</span>
@@ -645,4 +735,3 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
 };
 
 export default StatusScreen;
-

@@ -44,7 +44,6 @@ import {
   normalizeConversationKey,
   parseWhatsAppChatExport,
   processNotificationEvent,
-  triggerWebNotification,
 } from './services/notificationProcessor';
 import {
   ingestSelectedFiles,
@@ -65,6 +64,7 @@ import {
   requestNativePostNotifications,
   requestNativeReadMediaPermissions,
   scanNativeMediaAndStatuses,
+  scanNativeStatusesPaged,
   setNativeForegroundService,
   setNativeSecureFlag,
   subscribeNativeNotifications,
@@ -128,6 +128,10 @@ export function App() {
     AutoSavedStatusRecord[]
   >(() => loadAutoSavedStatuses());
   const [mediaItems, setMediaItems] = useState<LocalMediaItem[]>([]);
+  const [nativeStatusItems, setNativeStatusItems] = useState<LocalMediaItem[]>([]);
+  const [statusTotalCount, setStatusTotalCount] = useState<number>(0);
+  const [statusHasMore, setStatusHasMore] = useState<boolean>(false);
+  const [loadingMoreStatuses, setLoadingMoreStatuses] = useState<boolean>(false);
 
   const [isLocked, setIsLocked] = useState<boolean>(() =>
     hasLockConfigured(loadSettings())
@@ -145,14 +149,7 @@ export function App() {
   const [openAppLockOnSettings, setOpenAppLockOnSettings] = useState(false);
   const [showCaptureModal, setShowCaptureModal] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
-  const [browserNotifPermission, setBrowserNotifPermission] = useState<
-    NotificationPermission | 'unsupported'
-  >(() => {
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      return 'unsupported';
-    }
-    return Notification.permission;
-  });
+  const [postNotifGranted, setPostNotifGranted] = useState<boolean>(false);
 
   const mediaPickerRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -195,6 +192,52 @@ export function App() {
     return loaded.length;
   }, [settings.mediaFolderAccess]);
 
+  const refreshStatusesFirstPage = useCallback(async (): Promise<number> => {
+    if (!settings.mediaFolderAccess) {
+      setNativeStatusItems([]);
+      setStatusTotalCount(0);
+      setStatusHasMore(false);
+      return 0;
+    }
+    if (isNativeAndroid()) {
+      const page = await scanNativeStatusesPaged(0, 20);
+      if (page) {
+        setNativeStatusItems(page.items);
+        setStatusTotalCount(page.totalCount);
+        setStatusHasMore(page.hasMore);
+        return page.totalCount;
+      }
+    }
+    const loaded = await loadAllMediaItems();
+    setMediaItems(loaded);
+    return loaded.filter((i) => i.isStatus).length;
+  }, [settings.mediaFolderAccess]);
+
+  const loadMoreStatuses = useCallback(async (): Promise<void> => {
+    if (!isNativeAndroid() || loadingMoreStatuses || !statusHasMore) return;
+    setLoadingMoreStatuses(true);
+    try {
+      const page = await scanNativeStatusesPaged(nativeStatusItems.length, 20);
+      if (page) {
+        setNativeStatusItems((prev) => {
+          const seen = new Set(prev.map((i) => i.id));
+          const merged = [...prev];
+          for (const item of page.items) {
+            if (!seen.has(item.id)) {
+              seen.add(item.id);
+              merged.push(item);
+            }
+          }
+          return merged;
+        });
+        setStatusTotalCount(page.totalCount);
+        setStatusHasMore(page.hasMore);
+      }
+    } finally {
+      setLoadingMoreStatuses(false);
+    }
+  }, [loadingMoreStatuses, nativeStatusItems.length, statusHasMore]);
+
   const handleSyncAutoSavedStatuses = useCallback(
     (items: AutoSavedStatusRecord[]) => {
       setAutoSavedStatuses(persistAutoSavedStatuses(items));
@@ -226,9 +269,7 @@ export function App() {
           mediaPermGranted: effectiveMediaPerm,
         };
       });
-      setBrowserNotifPermission(
-        permStatus.postNotifications ? 'granted' : 'default'
-      );
+      setPostNotifGranted(Boolean(permStatus.postNotifications));
     }
     if (nativeData) {
       setMessages(persistMessages(nativeData.messages));
@@ -237,11 +278,12 @@ export function App() {
     if (nativeAutoSaved) {
       setAutoSavedStatuses(persistAutoSavedStatuses(nativeAutoSaved));
     }
-    await refreshMedia();
-  }, [refreshMedia, updateSettings]);
+  }, [updateSettings]);
 
   useEffect(() => {
-    refreshMedia();
+    if (!isNativeAndroid()) {
+      void refreshMedia();
+    }
   }, [refreshMedia]);
 
   useEffect(() => {
@@ -252,43 +294,59 @@ export function App() {
     if (!isNativeAndroid()) return;
     void syncFromNativeAndroid();
 
-    const timers: number[] = [];
-    const handleResume = () => {
-      void syncFromNativeAndroid();
+    const handleVisibilityResume = () => {
+      if (!document.hidden) {
+        void syncFromNativeAndroid();
+      }
     };
-    window.addEventListener('focus', handleResume);
-    document.addEventListener('visibilitychange', handleResume);
+    document.addEventListener('visibilitychange', handleVisibilityResume);
 
     const listenerPromise = subscribeNativeNotifications(() => {
       void syncFromNativeAndroid();
-      // Re-scan WhatsApp media shortly after notification arrives so newly downloaded files appear automatically
-      timers.push(window.setTimeout(() => void refreshMedia(), 1500));
-      timers.push(window.setTimeout(() => void refreshMedia(), 4000));
     });
 
     return () => {
-      window.removeEventListener('focus', handleResume);
-      document.removeEventListener('visibilitychange', handleResume);
-      for (const id of timers) {
-        window.clearTimeout(id);
-      }
+      document.removeEventListener('visibilitychange', handleVisibilityResume);
       if (listenerPromise) {
         void listenerPromise.then((handle) => handle.remove());
       }
     };
-  }, [syncFromNativeAndroid, refreshMedia]);
+  }, [syncFromNativeAndroid]);
 
   useEffect(() => {
-    if (activeTab === 'PESAN') {
+    if (activeTab === 'BERANDA') {
       if (isNativeAndroid()) {
         void syncFromNativeAndroid();
+      }
+    } else if (activeTab === 'STATUS') {
+      if (isNativeAndroid()) {
+        if (nativeStatusItems.length === 0) {
+          void refreshStatusesFirstPage();
+        }
       } else {
         void refreshMedia();
       }
-    } else if (activeTab === 'MEDIA' || activeTab === 'STATUS') {
+    } else if (activeTab === 'PESAN') {
+      if (isNativeAndroid()) {
+        void syncFromNativeAndroid();
+        if (mediaItems.length === 0 && settings.mediaFolderAccess) {
+          void refreshMedia();
+        }
+      } else {
+        void refreshMedia();
+      }
+    } else if (activeTab === 'MEDIA') {
       void refreshMedia();
     }
-  }, [activeTab, refreshMedia, syncFromNativeAndroid]);
+  }, [
+    activeTab,
+    mediaItems.length,
+    nativeStatusItems.length,
+    refreshMedia,
+    refreshStatusesFirstPage,
+    settings.mediaFolderAccess,
+    syncFromNativeAndroid,
+  ]);
 
   // Auto-delete old messages when enabled
   useEffect(() => {
@@ -301,32 +359,21 @@ export function App() {
     });
   }, [settings.autoDeleteOld, settings.autoDeleteDays]);
 
-  const handleRequestBrowserNotif = async () => {
-    if (isNativeAndroid()) {
-      await requestNativePostNotifications();
-      setTimeout(() => {
-        void syncFromNativeAndroid();
-      }, 600);
+  const handleRequestPostNotifications = async () => {
+    if (!isNativeAndroid()) {
+      showToast('Izin Notifikasi Saverly hanya berlaku pada perangkat Android.');
       return;
     }
-    if (typeof window === 'undefined' || !('Notification' in window)) {
-      showToast('Browser tidak mendukung Web Notifications.');
-      return;
-    }
-    if (Notification.permission === 'granted') {
-      showToast('Izin notifikasi sudah aktif.');
-      return;
-    }
-    try {
-      const result = await Notification.requestPermission();
-      setBrowserNotifPermission(result);
+    const snap = await requestNativePostNotifications();
+    if (snap) {
+      setPostNotifGranted(Boolean(snap.postNotifications));
       showToast(
-        result === 'granted'
-          ? 'Izin notifikasi diaktifkan.'
-          : 'Izin notifikasi ditolak.'
+        snap.postNotifications
+          ? 'Izin Notifikasi Saverly diaktifkan.'
+          : 'Izin Notifikasi Saverly belum diizinkan.'
       );
-    } catch {
-      showToast('Gagal meminta izin notifikasi.');
+    } else {
+      await syncFromNativeAndroid();
     }
   };
 
@@ -404,7 +451,6 @@ export function App() {
     setMessages(persistMessages(result.messages));
     setActivityLogs(persistActivityLogs(result.logs));
     if (result.alert) {
-      triggerWebNotification(result.alert.title, result.alert.body);
       showToast(`${result.alert.title}: ${result.alert.body}`);
     } else if (result.status === 'marked_deleted') {
       showToast('Pesan sebelumnya ditandai sebagai DIHAPUS.');
@@ -465,8 +511,11 @@ export function App() {
   }, [validWhatsAppMessages, settings.sourcePackage]);
 
   const statusItems = useMemo(
-    () => mediaItems.filter((item) => item.isStatus),
-    [mediaItems]
+    () =>
+      isNativeAndroid()
+        ? nativeStatusItems
+        : mediaItems.filter((item) => item.isStatus),
+    [mediaItems, nativeStatusItems]
   );
 
   const runAutoSvWebPass = useCallback(async (): Promise<number> => {
@@ -661,11 +710,10 @@ export function App() {
             listenerEnabled: snapshot.notifications,
           }));
           if (snapshot.notifications) {
-            setBrowserNotifPermission('granted');
+            setPostNotifGranted(true);
           }
           setOnboardingDone(true);
           void syncFromNativeAndroid();
-          void refreshMedia();
         }}
       />
     );
@@ -805,19 +853,19 @@ export function App() {
               savedCount={savedCount}
               deletedCount={deletedCount}
               activityLogs={activityLogs}
-              browserNotifPermission={browserNotifPermission}
+              postNotifGranted={postNotifGranted}
               onChangeSource={(pkg: SourcePackage) =>
                 updateSettings((prev) => ({ ...prev, sourcePackage: pkg }))
               }
               onOpenSettings={() => setShowSettings(true)}
-              onOpenNotifCaptureModal={() => {
-                if (isNativeAndroid() && !settings.listenerEnabled) {
+              onOpenNotificationListenerSettings={() => {
+                if (isNativeAndroid()) {
                   void openNativeNotificationSettings();
                 } else {
                   setShowCaptureModal(true);
                 }
               }}
-              onRequestBrowserNotif={handleRequestBrowserNotif}
+              onRequestPostNotifications={() => void handleRequestPostNotifications()}
               onRequestMediaAccess={() => {
                 if (isNativeAndroid() && !settings.mediaPermGranted) {
                   void requestNativeAllFilesAccess();
@@ -846,10 +894,14 @@ export function App() {
           {activeTab === 'STATUS' && (
             <StatusScreen
               items={statusItems}
+              totalCount={isNativeAndroid() ? statusTotalCount : statusItems.length}
+              hasMore={isNativeAndroid() ? statusHasMore : false}
+              loadingMore={loadingMoreStatuses}
               mediaPermGranted={settings.mediaPermGranted}
               mediaFolderEnabled={settings.mediaFolderAccess}
               onFilesSelected={handleFilesSelected}
-              onRefresh={refreshMedia}
+              onRefresh={isNativeAndroid() ? refreshStatusesFirstPage : refreshMedia}
+              onLoadMore={loadMoreStatuses}
               onExcludeAutoSvCreator={(creatorName) => {
                 updateSettings((prev) => ({
                   ...prev,
@@ -905,6 +957,7 @@ export function App() {
               }}
               onAttachMessageMedia={handleAttachMessageMedia}
               onRequestMediaPermission={() => void handleRequestChatMediaPermission()}
+              onOpenCaptureModal={() => setShowCaptureModal(true)}
               onRefresh={refreshMedia}
               onShowToast={showToast}
             />

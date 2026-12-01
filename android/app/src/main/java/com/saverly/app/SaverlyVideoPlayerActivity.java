@@ -1,10 +1,11 @@
 package com.saverly.app;
 
 import android.content.Intent;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
-import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
@@ -12,20 +13,27 @@ import android.os.Looper;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.TextureView;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
-import android.widget.VideoView;
 
+import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.media3.common.MediaItem;
+import androidx.media3.common.PlaybackException;
+import androidx.media3.common.Player;
+import androidx.media3.common.VideoSize;
+import androidx.media3.exoplayer.ExoPlayer;
 
 import java.io.File;
 import java.util.Locale;
@@ -36,8 +44,11 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
 
     public static final String EXTRA_VIDEO_PATH = "videoPath";
     public static final String EXTRA_VIDEO_NAME = "videoName";
+    public static final String EXTRA_THUMB_PATH = "thumbPath";
 
-    private VideoView videoView;
+    private FrameLayout stageLayout;
+    private TextureView textureView;
+    private ImageView thumbPosterView;
     private ProgressBar loadingSpinner;
     private LinearLayout topBar;
     private LinearLayout bottomControls;
@@ -50,12 +61,16 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
 
     private String videoPath = "";
     private String videoName = "Video WhatsApp";
-    private MediaPlayer activePlayer;
+    private String thumbPath = "";
+    private ExoPlayer player;
+    private Player.Listener playerListener;
     private boolean isMuted = false;
     private boolean isSeeking = false;
     private boolean controlsVisible = true;
     private boolean isSaved = false;
-    private int totalDurationMs = 0;
+    private long totalDurationMs = 0L;
+    private int videoWidth = 0;
+    private int videoHeight = 0;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final ExecutorService ioExecutor = Executors.newSingleThreadExecutor();
@@ -63,15 +78,17 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
     private final Runnable progressUpdater = new Runnable() {
         @Override
         public void run() {
-            if (videoView != null && !isSeeking) {
+            if (player != null && !isSeeking) {
                 try {
-                    int pos = videoView.getCurrentPosition();
-                    int dur = totalDurationMs > 0 ? totalDurationMs : videoView.getDuration();
-                    if (dur > 0) {
-                        totalDurationMs = dur;
-                        seekBar.setMax(dur);
-                        seekBar.setProgress(Math.min(pos, dur));
-                        timeText.setText(formatMs(pos) + " / " + formatMs(dur));
+                    long pos = Math.max(0L, player.getCurrentPosition());
+                    long rawDur = player.getDuration();
+                    if (rawDur > 0 && rawDur != androidx.media3.common.C.TIME_UNSET) {
+                        totalDurationMs = rawDur;
+                    }
+                    if (totalDurationMs > 0) {
+                        seekBar.setMax((int) totalDurationMs);
+                        seekBar.setProgress((int) Math.min(pos, totalDurationMs));
+                        timeText.setText(formatMs(pos) + " / " + formatMs(totalDurationMs));
                     }
                 } catch (Exception ignored) {
                 }
@@ -95,8 +112,10 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
         if (intent != null) {
             String p = intent.getStringExtra(EXTRA_VIDEO_PATH);
             String n = intent.getStringExtra(EXTRA_VIDEO_NAME);
+            String t = intent.getStringExtra(EXTRA_THUMB_PATH);
             if (p != null) videoPath = p.trim();
             if (n != null && !n.trim().isEmpty()) videoName = n.trim();
+            if (t != null) thumbPath = t.trim();
         }
 
         if (videoPath.isEmpty()) {
@@ -106,6 +125,7 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
         }
 
         buildUi();
+        loadPosterThumbnailAtZeroMs();
         startVideo();
     }
 
@@ -128,49 +148,64 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
     }
 
     private void buildUi() {
-        FrameLayout root = new FrameLayout(this);
-        root.setBackgroundColor(Color.BLACK);
-        root.setLayoutParams(new ViewGroup.LayoutParams(
+        stageLayout = new FrameLayout(this);
+        stageLayout.setBackgroundColor(Color.BLACK);
+        stageLayout.setLayoutParams(new ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT
         ));
 
-        // Centered VideoView
+        // Hardware-accelerated TextureView for ExoPlayer
         FrameLayout.LayoutParams videoLp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.MATCH_PARENT,
             Gravity.CENTER
         );
-        videoView = new VideoView(this);
-        videoView.setLayoutParams(videoLp);
-        root.addView(videoView);
+        textureView = new TextureView(this);
+        textureView.setLayoutParams(videoLp);
+        stageLayout.addView(textureView);
 
-        // Loading spinner while buffering/preparing
+        // 0ms Cached Thumbnail Poster shown instantly until first frame renders
+        thumbPosterView = new ImageView(this);
+        thumbPosterView.setLayoutParams(new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            Gravity.CENTER
+        ));
+        thumbPosterView.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        thumbPosterView.setBackgroundColor(Color.BLACK);
+        stageLayout.addView(thumbPosterView);
+
+        // Lightweight spinner over poster during brief async prepare
         loadingSpinner = new ProgressBar(this);
-        FrameLayout.LayoutParams spinLp = new FrameLayout.LayoutParams(dp(44), dp(44), Gravity.CENTER);
+        FrameLayout.LayoutParams spinLp = new FrameLayout.LayoutParams(dp(42), dp(42), Gravity.CENTER);
         loadingSpinner.setLayoutParams(spinLp);
-        root.addView(loadingSpinner);
+        stageLayout.addView(loadingSpinner);
 
         // Center Play overlay when paused
         centerPlayBtn = new Button(this);
         centerPlayBtn.setText("▶");
         centerPlayBtn.setTextColor(Color.WHITE);
         centerPlayBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 24);
-        centerPlayBtn.setBackground(pillBg(Color.argb(200, 0, 0, 0), Color.argb(90, 255, 255, 255), 40));
+        centerPlayBtn.setBackground(pillBg(Color.argb(215, 0, 0, 0), Color.argb(90, 255, 255, 255), 40));
         centerPlayBtn.setVisibility(View.GONE);
         FrameLayout.LayoutParams centerLp = new FrameLayout.LayoutParams(dp(72), dp(72), Gravity.CENTER);
         centerPlayBtn.setLayoutParams(centerLp);
         centerPlayBtn.setOnClickListener(v -> togglePlayPause());
-        root.addView(centerPlayBtn);
+        stageLayout.addView(centerPlayBtn);
 
-        // Tap video stage to toggle controls or play/pause
-        root.setOnClickListener(v -> toggleControlsVisibility());
+        stageLayout.setOnClickListener(v -> toggleControlsVisibility());
+        stageLayout.addOnLayoutChangeListener((v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if ((right - left) != (oldRight - oldLeft) || (bottom - top) != (oldBottom - oldTop)) {
+                updateTextureAspectRatio();
+            }
+        });
 
         // Top Bar (Back + Title)
         topBar = new LinearLayout(this);
         topBar.setOrientation(LinearLayout.HORIZONTAL);
         topBar.setGravity(Gravity.CENTER_VERTICAL);
-        topBar.setBackgroundColor(Color.argb(190, 0, 0, 0));
+        topBar.setBackgroundColor(Color.argb(215, 10, 10, 10));
         topBar.setPadding(dp(14), dp(14), dp(14), dp(14));
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -205,12 +240,12 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
         titleView.setLayoutParams(titleLp);
         topBar.addView(titleView);
 
-        root.addView(topBar);
+        stageLayout.addView(topBar);
 
         // Bottom Controls Overlay
         bottomControls = new LinearLayout(this);
         bottomControls.setOrientation(LinearLayout.VERTICAL);
-        bottomControls.setBackgroundColor(Color.argb(215, 0, 0, 0));
+        bottomControls.setBackgroundColor(Color.argb(225, 10, 10, 10));
         bottomControls.setPadding(dp(16), dp(12), dp(16), dp(18));
         FrameLayout.LayoutParams bottomLp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -220,13 +255,11 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
         bottomControls.setLayoutParams(bottomLp);
         bottomControls.setOnClickListener(v -> { /* keep clicks inside controls */ });
 
-        // SeekBar
         seekBar = new SeekBar(this);
-        LinearLayout.LayoutParams seekLp = new LinearLayout.LayoutParams(
+        seekBar.setLayoutParams(new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
-        );
-        seekBar.setLayoutParams(seekLp);
+        ));
         seekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
             public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
@@ -243,14 +276,13 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
             @Override
             public void onStopTrackingTouch(SeekBar bar) {
                 isSeeking = false;
-                if (videoView != null) {
-                    videoView.seekTo(bar.getProgress());
+                if (player != null) {
+                    player.seekTo(bar.getProgress());
                 }
             }
         });
         bottomControls.addView(seekBar);
 
-        // Playback Controls Row
         LinearLayout playRow = new LinearLayout(this);
         playRow.setOrientation(LinearLayout.HORIZONTAL);
         playRow.setGravity(Gravity.CENTER_VERTICAL);
@@ -266,8 +298,7 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
         playPauseBtn.setTextColor(Color.WHITE);
         playPauseBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         playPauseBtn.setBackground(pillBg(Color.parseColor("#141414"), Color.parseColor("#2B2B2B"), 20));
-        LinearLayout.LayoutParams ppLp = new LinearLayout.LayoutParams(dp(44), dp(38));
-        playPauseBtn.setLayoutParams(ppLp);
+        playPauseBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(38)));
         playPauseBtn.setOnClickListener(v -> togglePlayPause());
         playRow.addView(playPauseBtn);
 
@@ -290,14 +321,12 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
         muteBtn.setTextColor(Color.WHITE);
         muteBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
         muteBtn.setBackground(pillBg(Color.parseColor("#141414"), Color.parseColor("#2B2B2B"), 20));
-        LinearLayout.LayoutParams muteLp = new LinearLayout.LayoutParams(dp(44), dp(38));
-        muteBtn.setLayoutParams(muteLp);
+        muteBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(38)));
         muteBtn.setOnClickListener(v -> toggleMute());
         playRow.addView(muteBtn);
 
         bottomControls.addView(playRow);
 
-        // Action Row: Simpan + Bagikan
         LinearLayout actionRow = new LinearLayout(this);
         actionRow.setOrientation(LinearLayout.HORIZONTAL);
         LinearLayout.LayoutParams actionRowLp = new LinearLayout.LayoutParams(
@@ -332,9 +361,61 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
         actionRow.addView(shareBtn);
 
         bottomControls.addView(actionRow);
-        root.addView(bottomControls);
+        stageLayout.addView(bottomControls);
 
-        setContentView(root);
+        setContentView(stageLayout);
+    }
+
+    private void loadPosterThumbnailAtZeroMs() {
+        String candidate = thumbPath;
+        if (candidate == null || candidate.isEmpty() || candidate.startsWith("http")) {
+            String cached = SaverlyMediaHelper.findCachedVideoThumbnailUri(getApplicationContext(), videoPath);
+            if (cached != null) candidate = cached;
+        }
+        if (candidate != null && !candidate.isEmpty()) {
+            String filePath = candidate.startsWith("file://")
+                ? Uri.parse(candidate).getPath()
+                : candidate;
+            if (filePath != null && !filePath.isEmpty()) {
+                File f = new File(filePath);
+                if (f.exists() && f.length() > 0) {
+                    Bitmap bmp = BitmapFactory.decodeFile(f.getAbsolutePath());
+                    if (bmp != null) {
+                        thumbPosterView.setImageBitmap(bmp);
+                        thumbPosterView.setVisibility(View.VISIBLE);
+                        return;
+                    }
+                }
+            }
+        }
+        thumbPosterView.setVisibility(View.GONE);
+    }
+
+    private void updateTextureAspectRatio() {
+        if (textureView == null || stageLayout == null || videoWidth <= 0 || videoHeight <= 0) return;
+        int stageW = stageLayout.getWidth();
+        int stageH = stageLayout.getHeight();
+        if (stageW <= 0 || stageH <= 0) return;
+
+        float videoRatio = (float) videoWidth / (float) videoHeight;
+        float stageRatio = (float) stageW / (float) stageH;
+
+        int targetW;
+        int targetH;
+        if (videoRatio > stageRatio) {
+            targetW = stageW;
+            targetH = Math.round(stageW / videoRatio);
+        } else {
+            targetH = stageH;
+            targetW = Math.round(stageH * videoRatio);
+        }
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) textureView.getLayoutParams();
+        if (lp.width != targetW || lp.height != targetH) {
+            lp.width = targetW;
+            lp.height = targetH;
+            lp.gravity = Gravity.CENTER;
+            textureView.setLayoutParams(lp);
+        }
     }
 
     private void startVideo() {
@@ -345,53 +426,89 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
             uri = Uri.fromFile(new File(videoPath));
         }
 
-        videoView.setOnPreparedListener(mp -> {
-            activePlayer = mp;
-            loadingSpinner.setVisibility(View.GONE);
-            centerPlayBtn.setVisibility(View.GONE);
-            totalDurationMs = mp.getDuration();
-            if (totalDurationMs > 0) {
-                seekBar.setMax(totalDurationMs);
-                timeText.setText("00:00 / " + formatMs(totalDurationMs));
+        player = SaverlyExoPlayerPool.getInstance().acquirePlayer(this);
+        player.setVideoTextureView(textureView);
+
+        playerListener = new Player.Listener() {
+            @Override
+            public void onVideoSizeChanged(@NonNull VideoSize videoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    videoWidth = videoSize.width;
+                    videoHeight = videoSize.height;
+                    updateTextureAspectRatio();
+                }
             }
-            applyMuteState();
-            videoView.start();
-            playPauseBtn.setText("❚❚");
-            handler.removeCallbacks(progressUpdater);
-            handler.post(progressUpdater);
-        });
 
-        videoView.setOnCompletionListener(mp -> {
-            playPauseBtn.setText("▶");
-            centerPlayBtn.setVisibility(View.VISIBLE);
-            if (totalDurationMs > 0) {
-                seekBar.setProgress(totalDurationMs);
-                timeText.setText(formatMs(totalDurationMs) + " / " + formatMs(totalDurationMs));
+            @Override
+            public void onRenderedFirstFrame() {
+                thumbPosterView.setVisibility(View.GONE);
+                loadingSpinner.setVisibility(View.GONE);
             }
-        });
 
-        videoView.setOnErrorListener((mp, what, extra) -> {
-            loadingSpinner.setVisibility(View.GONE);
-            Toast.makeText(
-                SaverlyVideoPlayerActivity.this,
-                "Gagal memutar video ini.",
-                Toast.LENGTH_SHORT
-            ).show();
-            return true;
-        });
+            @Override
+            public void onPlaybackStateChanged(int playbackState) {
+                if (playbackState == Player.STATE_BUFFERING) {
+                    loadingSpinner.setVisibility(View.VISIBLE);
+                } else if (playbackState == Player.STATE_READY) {
+                    loadingSpinner.setVisibility(View.GONE);
+                    thumbPosterView.setVisibility(View.GONE);
+                    long dur = player.getDuration();
+                    if (dur > 0 && dur != androidx.media3.common.C.TIME_UNSET) {
+                        totalDurationMs = dur;
+                        seekBar.setMax((int) totalDurationMs);
+                        timeText.setText(formatMs(player.getCurrentPosition()) + " / " + formatMs(totalDurationMs));
+                    }
+                    handler.removeCallbacks(progressUpdater);
+                    handler.post(progressUpdater);
+                } else if (playbackState == Player.STATE_ENDED) {
+                    loadingSpinner.setVisibility(View.GONE);
+                    playPauseBtn.setText("▶");
+                    centerPlayBtn.setVisibility(View.VISIBLE);
+                    if (totalDurationMs > 0) {
+                        seekBar.setProgress((int) totalDurationMs);
+                        timeText.setText(formatMs(totalDurationMs) + " / " + formatMs(totalDurationMs));
+                    }
+                }
+            }
 
-        videoView.setVideoURI(uri);
-        videoView.requestFocus();
+            @Override
+            public void onIsPlayingChanged(boolean isPlaying) {
+                playPauseBtn.setText(isPlaying ? "❚❚" : "▶");
+                centerPlayBtn.setVisibility(isPlaying ? View.GONE : View.VISIBLE);
+            }
+
+            @Override
+            public void onPlayerError(@NonNull PlaybackException error) {
+                loadingSpinner.setVisibility(View.GONE);
+                Toast.makeText(
+                    SaverlyVideoPlayerActivity.this,
+                    "Gagal memutar video ini.",
+                    Toast.LENGTH_SHORT
+                ).show();
+            }
+        };
+
+        player.addListener(playerListener);
+        applyMuteState();
+        player.setMediaItem(MediaItem.fromUri(uri));
+        player.prepare();
+        player.setPlayWhenReady(true);
     }
 
     private void togglePlayPause() {
-        if (videoView == null) return;
-        if (videoView.isPlaying()) {
-            videoView.pause();
+        if (player == null) return;
+        if (player.getPlaybackState() == Player.STATE_ENDED) {
+            player.seekTo(0);
+            player.setPlayWhenReady(true);
+            player.play();
+            return;
+        }
+        if (player.isPlaying()) {
+            player.pause();
             playPauseBtn.setText("▶");
             centerPlayBtn.setVisibility(View.VISIBLE);
         } else {
-            videoView.start();
+            player.play();
             playPauseBtn.setText("❚❚");
             centerPlayBtn.setVisibility(View.GONE);
         }
@@ -403,10 +520,9 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
     }
 
     private void applyMuteState() {
-        if (activePlayer != null) {
-            float vol = isMuted ? 0f : 1f;
+        if (player != null) {
             try {
-                activePlayer.setVolume(vol, vol);
+                player.setVolume(isMuted ? 0f : 1f);
             } catch (Exception ignored) {
             }
         }
@@ -470,18 +586,18 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
         }
     }
 
-    private String formatMs(int ms) {
-        int totalSecs = Math.max(0, ms / 1000);
-        int mins = totalSecs / 60;
-        int secs = totalSecs % 60;
+    private String formatMs(long ms) {
+        long totalSecs = Math.max(0L, ms / 1000L);
+        long mins = totalSecs / 60L;
+        long secs = totalSecs % 60L;
         return String.format(Locale.US, "%02d:%02d", mins, secs);
     }
 
     @Override
     protected void onPause() {
         super.onPause();
-        if (videoView != null && videoView.isPlaying()) {
-            videoView.pause();
+        if (player != null && player.isPlaying()) {
+            player.pause();
             playPauseBtn.setText("▶");
             centerPlayBtn.setVisibility(View.VISIBLE);
         }
@@ -491,11 +607,12 @@ public class SaverlyVideoPlayerActivity extends AppCompatActivity {
     protected void onDestroy() {
         super.onDestroy();
         handler.removeCallbacks(progressUpdater);
-        try {
-            if (videoView != null) {
-                videoView.stopPlayback();
+        if (player != null) {
+            if (playerListener != null) {
+                player.removeListener(playerListener);
             }
-        } catch (Exception ignored) {
+            player.clearVideoTextureView(textureView);
+            SaverlyExoPlayerPool.getInstance().parkPlayer();
         }
         ioExecutor.shutdownNow();
     }

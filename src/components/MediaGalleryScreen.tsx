@@ -20,7 +20,7 @@ import { LocalMediaItem } from '../types/saverly';
 import { isNativeAndroid, openNativeVideoPlayer } from '../services/nativeBridge';
 import { saveMediaItemResult, shareMediaItem } from '../utils/mediaStore';
 import { VideoPlayerModal } from './VideoPlayerModal';
-import { VideoThumbnail } from './VideoThumbnail';
+import { PhotoThumbnail, VideoThumbnail } from './VideoThumbnail';
 import { ZoomableImage } from './ZoomableImage';
 
 export type MediaCategoryType =
@@ -254,7 +254,11 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
         onShowToast('File belum ditemukan, buka WhatsApp dulu agar file ter-download');
         return;
       }
-      const opened = await openNativeVideoPlayer(nativePath, item.name);
+      const opened = await openNativeVideoPlayer(
+        nativePath,
+        item.name,
+        item.thumbnailUrl
+      );
       if (opened) return;
     }
     if (!item.dataUrl && !item.filePath) {
@@ -537,7 +541,7 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
                         className={`absolute top-2 right-2 z-20 px-2 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 shadow cursor-pointer ${
                           isSaved
                             ? 'bg-emerald-600 text-white'
-                            : 'bg-black/75 backdrop-blur-sm text-white hover:bg-black/95'
+                            : 'bg-[#0A0A0A]/90 text-white hover:bg-[#1A1A1A]'
                         }`}
                       >
                         <Download className="w-3 h-3" />
@@ -608,13 +612,20 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
                           </div>
                         </>
                       ) : isVisual && item.dataUrl ? (
-                        <img
-                          src={item.dataUrl}
-                          alt={item.name}
-                          className={`w-full h-full ${
-                            isSticker ? 'object-contain bg-transparent' : 'object-cover'
-                          }`}
-                        />
+                        isSticker ? (
+                          <img
+                            src={item.dataUrl}
+                            alt={item.name}
+                            loading="lazy"
+                            decoding="async"
+                            className="w-full h-full object-contain bg-transparent"
+                          />
+                        ) : (
+                          <PhotoThumbnail
+                            item={item}
+                            className="w-full h-full object-cover"
+                          />
+                        )
                       ) : itemCategory === 'AUDIO' ? (
                         <Music className="w-6 h-6 text-white" />
                       ) : itemCategory === 'VOICE' ? (
@@ -676,7 +687,7 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
         <div
           className={`fixed inset-0 z-50 flex flex-col justify-between p-4 ${
             classifyMediaItem(selectedItem) === 'STICKER'
-              ? 'bg-black/85 backdrop-blur-md'
+              ? 'bg-[#0A0A0A]'
               : 'bg-black/95'
           }`}
         >

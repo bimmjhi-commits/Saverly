@@ -48,11 +48,13 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [isSaved, setIsSaved] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [videoError, setVideoError] = useState<string | null>(null);
+  const [frameReady, setFrameReady] = useState(false);
 
   useEffect(() => {
     setIsSaved(false);
     setIsSaving(false);
     setVideoError(null);
+    setFrameReady(false);
   }, [item.id, item.dataUrl]);
 
   // Auto-play real video file when opened
@@ -202,12 +204,21 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         onClick={() => void togglePlayPause()}
         className="relative flex-1 my-3 rounded-2xl bg-[#050505] border border-[#1E1E1E] overflow-hidden flex items-center justify-center cursor-pointer select-none"
       >
+        {!frameReady && item.thumbnailUrl && (
+          <img
+            src={item.thumbnailUrl}
+            alt={item.name}
+            className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+          />
+        )}
         <video
           ref={videoRef}
           src={item.dataUrl}
+          poster={item.thumbnailUrl}
           playsInline
           autoPlay
-          preload="auto"
+          preload="metadata"
+          onLoadedData={() => setFrameReady(true)}
           onLoadedMetadata={(e) => {
             const dur = e.currentTarget.duration;
             if (Number.isFinite(dur) && dur > 0) {
@@ -221,6 +232,7 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
           }}
           onPlay={() => {
             setVideoError(null);
+            setFrameReady(true);
             setIsPlaying(true);
           }}
           onPause={() => setIsPlaying(false)}

@@ -52,32 +52,38 @@ jobs:
             -keypass "$EPHEM_PASS" \
             -dname "CN=SAVERLY, OU=Mobile, O=SAVERLY, L=Jakarta, S=Jakarta, C=ID"
 
-          UNSIGNED_APK=$(find android/app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | head -n 1)
-          if [ -z "$UNSIGNED_APK" ]; then
+          APK_FILES=$(find android/app/build/outputs/apk/release -maxdepth 1 -name "*.apk" | sort)
+          if [ -z "$APK_FILES" ]; then
             rm -f /tmp/saverly-ephemeral.keystore
             echo "::error::Release APK tidak ditemukan!"
             exit 1
           fi
 
           mkdir -p release-artifacts
-          "$BUILD_TOOLS/zipalign" -v -p 4 "$UNSIGNED_APK" /tmp/saverly-aligned.apk
-          "$BUILD_TOOLS/apksigner" sign \
-            --ks /tmp/saverly-ephemeral.keystore \
-            --ks-key-alias saverly \
-            --ks-pass "pass:$EPHEM_PASS" \
-            --key-pass "pass:$EPHEM_PASS" \
-            --v1-signing-enabled true \
-            --v2-signing-enabled true \
-            --v3-signing-enabled true \
-            --out release-artifacts/Saverly-release.apk \
-            /tmp/saverly-aligned.apk
+          for UNSIGNED_APK in $APK_FILES; do
+            BASE_NAME=$(basename "$UNSIGNED_APK" .apk)
+            OUT_APK="release-artifacts/Saverly-${BASE_NAME}.apk"
+            "$BUILD_TOOLS/zipalign" -v -p 4 "$UNSIGNED_APK" /tmp/saverly-aligned.apk
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks /tmp/saverly-ephemeral.keystore \
+              --ks-key-alias saverly \
+              --ks-pass "pass:$EPHEM_PASS" \
+              --key-pass "pass:$EPHEM_PASS" \
+              --v1-signing-enabled true \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$OUT_APK" \
+              /tmp/saverly-aligned.apk
+            "$BUILD_TOOLS/apksigner" verify --verbose "$OUT_APK"
+            rm -f /tmp/saverly-aligned.apk
+            ls -lh "$OUT_APK"
+          done
 
-          "$BUILD_TOOLS/apksigner" verify --verbose release-artifacts/Saverly-release.apk
-          rm -f /tmp/saverly-ephemeral.keystore /tmp/saverly-aligned.apk
+          rm -f /tmp/saverly-ephemeral.keystore
 
-      - name: Upload Saverly Release APK
+      - name: Upload Saverly Release APKs
         uses: actions/upload-artifact@v4
         with:
-          name: Saverly-Release-APK
-          path: release-artifacts/Saverly-release.apk
+          name: Saverly-Release-APKs
+          path: release-artifacts/*.apk
           retention-days: 30

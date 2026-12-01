@@ -138,7 +138,7 @@ export const ZoomableImage: React.FC<ZoomableImageProps> = ({
 
       <div
         onClick={(e) => e.stopPropagation()}
-        className="absolute bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-black/75 border border-white/15 backdrop-blur-md shadow-lg"
+        className="absolute bottom-2 left-1/2 -translate-x-1/2 flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-[#121212] border border-[#262626]"
       >
         <button
           type="button"

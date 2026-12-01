@@ -69,7 +69,7 @@ export const CaptureMessageModal: React.FC<CaptureMessageModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
       <div className="w-full max-w-lg rounded-[20px] bg-[#121212] border border-[#262626] p-5 space-y-4 max-h-[90vh] overflow-y-auto">
         <div className="flex items-center justify-between gap-4">
           <div>

@@ -19,11 +19,11 @@ interface BerandaScreenProps {
   savedCount: number;
   deletedCount: number;
   activityLogs: ActivityLogEntity[];
-  browserNotifPermission: NotificationPermission | 'unsupported';
+  postNotifGranted: boolean;
   onChangeSource: (pkg: SourcePackage) => void;
   onOpenSettings: () => void;
-  onOpenNotifCaptureModal: () => void;
-  onRequestBrowserNotif: () => void;
+  onOpenNotificationListenerSettings: () => void;
+  onRequestPostNotifications: () => void;
   onRequestMediaAccess: () => void;
   onToggleForegroundService: () => void;
 }
@@ -39,16 +39,15 @@ export const BerandaScreen: React.FC<BerandaScreenProps> = ({
   savedCount,
   deletedCount,
   activityLogs,
-  browserNotifPermission,
+  postNotifGranted,
   onChangeSource,
   onOpenSettings,
-  onOpenNotifCaptureModal,
-  onRequestBrowserNotif,
+  onOpenNotificationListenerSettings,
+  onRequestPostNotifications,
   onRequestMediaAccess,
   onToggleForegroundService,
 }) => {
   const notifListenerEnabled = settings.listenerEnabled;
-  const postNotifGranted = browserNotifPermission === 'granted';
   const mediaPermGranted = settings.mediaPermGranted;
 
   return (
@@ -73,6 +72,28 @@ export const BerandaScreen: React.FC<BerandaScreenProps> = ({
           <Settings className="w-5 h-5" />
         </button>
       </div>
+
+      {/* Warning Banner when NotificationListenerService is NOT running */}
+      {!notifListenerEnabled && (
+        <button
+          type="button"
+          onClick={onOpenNotificationListenerSettings}
+          className="w-full text-left rounded-xl bg-[#EF4444]/15 border border-[#EF4444] px-4 py-3 flex items-center gap-3 hover:bg-[#EF4444]/20 transition-colors cursor-pointer"
+        >
+          <AlertTriangle className="w-5 h-5 text-[#EF4444] shrink-0" />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-bold text-[#FCA5A5]">
+              Layanan tidak berjalan - Ketuk untuk aktifkan
+            </p>
+            <p className="text-[11px] text-[#FECACA]/85">
+              Aktifkan Akses Notifikasi untuk Saverly agar pesan WhatsApp masuk &amp; terhapus tersimpan otomatis.
+            </p>
+          </div>
+          <span className="px-2.5 py-1 rounded-lg bg-[#EF4444] text-white text-[10px] font-mono font-bold shrink-0 whitespace-nowrap">
+            AKTIFKAN
+          </span>
+        </button>
+      )}
 
       {/* Source Selector */}
       <div className="grid grid-cols-3 gap-2">
@@ -103,14 +124,14 @@ export const BerandaScreen: React.FC<BerandaScreenProps> = ({
             className={`rounded-2xl bg-[#121212] border p-4 space-y-3 ${
               notifListenerEnabled
                 ? 'border-[#22C55E]/45'
-                : 'border-[#FF6B00]/55'
+                : 'border-[#EF4444]/55'
             }`}
           >
             <div className="flex items-center justify-between gap-3">
               <div className="min-w-0">
                 <p
                   className={`text-[10px] font-mono tracking-[0.16em] ${
-                    notifListenerEnabled ? 'text-[#22C55E]' : 'text-[#FF6B00]'
+                    notifListenerEnabled ? 'text-[#22C55E]' : 'text-[#EF4444]'
                   }`}
                 >
                   GHOST MODE SERVICE
@@ -124,7 +145,7 @@ export const BerandaScreen: React.FC<BerandaScreenProps> = ({
               {notifListenerEnabled ? (
                 <CheckCircle2 className="w-[26px] h-[26px] text-[#22C55E] shrink-0" />
               ) : (
-                <AlertTriangle className="w-[26px] h-[26px] text-[#FF6B00] shrink-0" />
+                <AlertTriangle className="w-[26px] h-[26px] text-[#EF4444] shrink-0" />
               )}
             </div>
 
@@ -157,39 +178,31 @@ export const BerandaScreen: React.FC<BerandaScreenProps> = ({
           </div>
         </div>
 
-        {/* Permissions & Capture Controls */}
+        {/* Native Android Permissions & Capture Controls */}
         <div className="lg:col-span-7 space-y-2.5">
           <h2 className="text-[11px] font-mono text-[#888888] tracking-[0.18em]">
-            PERSIAPAN IZIN & PENANGKAPAN
+            PERSIAPAN IZIN &amp; PENANGKAPAN
           </h2>
 
           <div className="space-y-2">
             <PermissionCard
               icon={<ShieldCheck className="w-[19px] h-[19px]" />}
               title="Akses Notifikasi WhatsApp"
-              subtitle={
-                notifListenerEnabled
-                  ? 'Aktif — tangkap pesan masuk, terhapus, atau impor chat .txt'
-                  : 'Ketuk untuk mengaktifkan penangkapan & impor pesan'
-              }
+              subtitle="Aktif - tangkap pesan masuk, terhapus, atau impor chat.txt"
+              statusLabel={notifListenerEnabled ? 'Aktif' : 'Belum Aktif'}
               active={notifListenerEnabled}
-              actionLabel={notifListenerEnabled ? 'ATUR' : 'AKTIFKAN'}
-              onClick={onOpenNotifCaptureModal}
+              actionLabel="ATUR"
+              onClick={onOpenNotificationListenerSettings}
             />
 
             <PermissionCard
               icon={<NotificationsActiveIcon />}
-              title="Izin Notifikasi Browser"
-              subtitle={
-                postNotifGranted
-                  ? 'Diizinkan untuk peringatan kata kunci & pesan terhapus'
-                  : browserNotifPermission === 'denied'
-                    ? 'Izin notifikasi diblokir browser — aktifkan di pengaturan situs'
-                    : 'Ketuk untuk meminta izin notifikasi browser'
-              }
+              title="Izin Notifikasi Saverly"
+              subtitle="Izinkan Saverly menampilkan notifikasi pesan yang ditangkap"
+              statusLabel={postNotifGranted ? 'Aktif' : 'Belum Aktif'}
               active={postNotifGranted}
               actionLabel={postNotifGranted ? 'AKTIF' : 'IZINKAN'}
-              onClick={onRequestBrowserNotif}
+              onClick={onRequestPostNotifications}
             />
 
             <PermissionCard
@@ -200,6 +213,7 @@ export const BerandaScreen: React.FC<BerandaScreenProps> = ({
                   ? 'Diizinkan memuat foto & video WhatsApp ke brankas lokal'
                   : 'Ketuk untuk memilih folder atau file media WhatsApp'
               }
+              statusLabel={mediaPermGranted ? 'Aktif' : 'Belum Aktif'}
               active={mediaPermGranted}
               actionLabel={mediaPermGranted ? 'TAMBAH' : 'IZINKAN'}
               onClick={onRequestMediaAccess}
@@ -212,6 +226,9 @@ export const BerandaScreen: React.FC<BerandaScreenProps> = ({
                 settings.foregroundServiceEnabled
                   ? 'Pemantauan sesi lokal aktif menjaga sinkronisasi'
                   : 'Nonaktif — ketuk untuk mengaktifkan pemantauan sesi'
+              }
+              statusLabel={
+                settings.foregroundServiceEnabled ? 'Aktif' : 'Nonaktif'
               }
               active={settings.foregroundServiceEnabled}
               actionLabel={
@@ -226,7 +243,6 @@ export const BerandaScreen: React.FC<BerandaScreenProps> = ({
   );
 };
 
-// Small wrapper matching Android's NotificationsActive icon cleanly
 const NotificationsActiveIcon: React.FC = () => (
   <svg
     viewBox="0 0 24 24"
@@ -248,6 +264,7 @@ interface PermissionCardProps {
   icon: React.ReactNode;
   title: string;
   subtitle: string;
+  statusLabel: string;
   active: boolean;
   actionLabel: string;
   onClick: () => void;
@@ -257,6 +274,7 @@ const PermissionCard: React.FC<PermissionCardProps> = ({
   icon,
   title,
   subtitle,
+  statusLabel,
   active,
   actionLabel,
   onClick,
@@ -264,19 +282,30 @@ const PermissionCard: React.FC<PermissionCardProps> = ({
   <button
     type="button"
     onClick={onClick}
-    className="w-full text-left rounded-[14px] bg-[#121212] border border-[#262626] hover:border-[#3A3A3A] p-3.5 flex items-center gap-3 transition-colors cursor-pointer min-h-[64px]"
+    className="w-full text-left rounded-[14px] bg-[#121212] border border-[#262626] hover:border-[#3A3A3A] p-3.5 flex items-center gap-3 transition-colors cursor-pointer min-h-[68px]"
   >
     <div
       className={`w-[38px] h-[38px] rounded-[10px] bg-[#0A0A0A] border border-[#262626] flex items-center justify-center shrink-0 ${
-        active ? 'text-[#22C55E]' : 'text-white'
+        active ? 'text-[#22C55E]' : 'text-[#EF4444]'
       }`}
     >
       {icon}
     </div>
 
     <div className="flex-1 min-w-0">
-      <p className="text-sm font-semibold text-white truncate">{title}</p>
-      <p className="text-[11px] text-[#888888] leading-[15px]">{subtitle}</p>
+      <div className="flex items-center gap-2 flex-wrap">
+        <p className="text-sm font-semibold text-white truncate">{title}</p>
+        <span
+          className={`text-[10px] font-mono font-bold ${
+            active ? 'text-[#22C55E]' : 'text-[#EF4444]'
+          }`}
+        >
+          • {statusLabel}
+        </span>
+      </div>
+      <p className="text-[11px] text-[#888888] leading-[15px] mt-0.5">
+        {subtitle}
+      </p>
     </div>
 
     <span

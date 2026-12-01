@@ -415,7 +415,7 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
       )}
 
       {(activeDialog === 'DELETE_MESSAGES' || activeDialog === 'DELETE_LOGS') && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+        <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
           <div className="w-full max-w-sm rounded-[20px] bg-[#121212] border border-[#262626] p-5 space-y-4">
             <h2 className="text-lg font-bold text-white">
               {deleteConfirmStep === 1
@@ -568,7 +568,7 @@ const WordListDialog: React.FC<{
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+    <div className="fixed inset-0 z-50 bg-black/85 flex items-center justify-center p-4">
       <div className="w-full max-w-sm rounded-[20px] bg-[#121212] border border-[#262626] p-5 space-y-4">
         <h2 className="text-lg font-bold text-white">{title}</h2>
 

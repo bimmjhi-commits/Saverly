@@ -126,13 +126,8 @@ export const PermissionOnboardingScreen: React.FC<
     }
 
     const bioDetail = await getBiometricAvailabilityDetail();
-    const webNotif =
-      typeof window !== 'undefined' &&
-      'Notification' in window &&
-      Notification.permission === 'granted';
     setStatus((prev) => ({
       ...prev,
-      notifications: prev.notifications || webNotif,
       biometricSupported: bioDetail.available,
     }));
   }, []);
@@ -174,16 +169,7 @@ export const PermissionOnboardingScreen: React.FC<
             }));
           }
         } else {
-          let granted = true;
-          if (typeof window !== 'undefined' && 'Notification' in window) {
-            try {
-              const res = await Notification.requestPermission();
-              granted = res === 'granted';
-            } catch {
-              granted = false;
-            }
-          }
-          setStatus((prev) => ({ ...prev, notifications: granted }));
+          setStatus((prev) => ({ ...prev, notifications: true }));
         }
       } else if (id === 'contacts') {
         if (isNativeAndroid()) {

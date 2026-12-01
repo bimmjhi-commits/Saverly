@@ -1,9 +1,14 @@
 import React, { useEffect, useState } from 'react';
-import { Film } from 'lucide-react';
+import { Film, Image as ImageIcon } from 'lucide-react';
 import { LocalMediaItem } from '../types/saverly';
-import { getNativeVideoThumbnail, isNativeAndroid } from '../services/nativeBridge';
+import {
+  getNativePhotoThumbnail,
+  getNativeVideoThumbnail,
+  isNativeAndroid,
+} from '../services/nativeBridge';
 
 const VIDEO_THUMB_CACHE = new Map<string, string>();
+const PHOTO_THUMB_CACHE = new Map<string, string>();
 
 function captureBrowserVideoFrame(
   dataUrl: string
@@ -15,7 +20,7 @@ function captureBrowserVideoFrame(
     const video = document.createElement('video');
     video.muted = true;
     video.playsInline = true;
-    video.preload = 'auto';
+    video.preload = 'metadata';
     video.crossOrigin = 'anonymous';
 
     let settled = false;
@@ -55,9 +60,9 @@ function captureBrowserVideoFrame(
           ? video.duration
           : undefined;
       try {
-        const w = video.videoWidth || 360;
-        const h = video.videoHeight || 240;
-        const maxEdge = 480;
+        const w = video.videoWidth || 300;
+        const h = video.videoHeight || 200;
+        const maxEdge = 300;
         const scale = w > maxEdge || h > maxEdge ? maxEdge / Math.max(w, h) : 1;
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.round(w * scale));
@@ -68,7 +73,7 @@ function captureBrowserVideoFrame(
           return;
         }
         ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-        const jpeg = canvas.toDataURL('image/jpeg', 0.8);
+        const jpeg = canvas.toDataURL('image/jpeg', 0.78);
         finish(jpeg, dur);
       } catch {
         finish(null, dur);
@@ -110,17 +115,19 @@ export const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
     setLoading(true);
 
     const loadThumb = async () => {
-      if (isNativeAndroid() && (item.filePath || item.dataUrl)) {
-        const nativeThumb = await getNativeVideoThumbnail(
-          item.filePath || item.dataUrl
-        );
-        if (cancelled) return;
-        if (nativeThumb) {
-          VIDEO_THUMB_CACHE.set(cacheKey, nativeThumb);
-          setThumbSrc(nativeThumb);
-          setLoading(false);
-          return;
+      if (isNativeAndroid()) {
+        if (item.filePath || item.dataUrl) {
+          const nativeThumb = await getNativeVideoThumbnail(
+            item.filePath || item.dataUrl
+          );
+          if (cancelled) return;
+          if (nativeThumb) {
+            VIDEO_THUMB_CACHE.set(cacheKey, nativeThumb);
+            setThumbSrc(nativeThumb);
+          }
         }
+        if (!cancelled) setLoading(false);
+        return;
       }
 
       const webRes = await captureBrowserVideoFrame(item.dataUrl);
@@ -148,17 +155,84 @@ export const VideoThumbnail: React.FC<VideoThumbnailProps> = ({
         src={thumbSrc}
         alt={item.name}
         loading="lazy"
+        decoding="async"
         className={className}
       />
     );
   }
 
   return (
-    <div className="w-full h-full bg-gradient-to-br from-[#232326] via-[#17171A] to-[#111113] flex items-center justify-center relative overflow-hidden">
+    <div className="w-full h-full bg-[#121214] flex items-center justify-center relative overflow-hidden">
       {loading && (
-        <div className="absolute inset-0 bg-gradient-to-r from-transparent via-white/5 to-transparent animate-pulse" />
+        <div className="w-6 h-6 rounded-full border-2 border-white/15 border-t-white/60 animate-spin" />
       )}
-      <Film className="w-6 h-6 text-white/25" />
+      {!loading && <Film className="w-6 h-6 text-white/25" />}
+    </div>
+  );
+};
+
+interface PhotoThumbnailProps {
+  item: LocalMediaItem;
+  className?: string;
+}
+
+export const PhotoThumbnail: React.FC<PhotoThumbnailProps> = ({
+  item,
+  className = 'w-full h-full object-cover',
+}) => {
+  const cacheKey = item.filePath || item.dataUrl || item.id;
+  const fallbackSrc = isNativeAndroid()
+    ? item.thumbnailUrl || PHOTO_THUMB_CACHE.get(cacheKey) || null
+    : item.thumbnailUrl || PHOTO_THUMB_CACHE.get(cacheKey) || item.dataUrl || null;
+  const [thumbSrc, setThumbSrc] = useState<string | null>(fallbackSrc);
+
+  useEffect(() => {
+    const known = item.thumbnailUrl || PHOTO_THUMB_CACHE.get(cacheKey) || null;
+    if (known) {
+      PHOTO_THUMB_CACHE.set(cacheKey, known);
+      setThumbSrc(known);
+      return;
+    }
+
+    if (!isNativeAndroid()) {
+      setThumbSrc(item.dataUrl || null);
+      return;
+    }
+
+    let cancelled = false;
+    const loadPhotoThumb = async () => {
+      const target = item.filePath || item.dataUrl;
+      if (!target) return;
+      const nativeThumb = await getNativePhotoThumbnail(target);
+      if (cancelled) return;
+      if (nativeThumb) {
+        PHOTO_THUMB_CACHE.set(cacheKey, nativeThumb);
+        setThumbSrc(nativeThumb);
+      } else {
+        setThumbSrc(item.dataUrl || null);
+      }
+    };
+    void loadPhotoThumb();
+    return () => {
+      cancelled = true;
+    };
+  }, [cacheKey, item.thumbnailUrl, item.filePath, item.dataUrl]);
+
+  if (thumbSrc) {
+    return (
+      <img
+        src={thumbSrc}
+        alt={item.name}
+        loading="lazy"
+        decoding="async"
+        className={className}
+      />
+    );
+  }
+
+  return (
+    <div className="w-full h-full bg-[#121214] flex items-center justify-center">
+      <ImageIcon className="w-6 h-6 text-white/25" />
     </div>
   );
 };
