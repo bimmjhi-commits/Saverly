@@ -11,7 +11,7 @@ import {
   X,
 } from 'lucide-react';
 import { LocalMediaItem } from '../types/saverly';
-import { downloadMediaItem, shareMediaItem } from '../utils/mediaStore';
+import { saveMediaItemResult, shareMediaItem } from '../utils/mediaStore';
 
 interface VideoPlayerModalProps {
   item: LocalMediaItem;
@@ -45,6 +45,15 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState<number>(item.durationSec ?? 0);
   const [isSeeking, setIsSeeking] = useState(false);
+  const [isSaved, setIsSaved] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [videoError, setVideoError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setIsSaved(false);
+    setIsSaving(false);
+    setVideoError(null);
+  }, [item.id, item.dataUrl]);
 
   // Auto-play real video file when opened
   useEffect(() => {
@@ -210,14 +219,29 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
               setCurrentTime(e.currentTarget.currentTime);
             }
           }}
-          onPlay={() => setIsPlaying(true)}
+          onPlay={() => {
+            setVideoError(null);
+            setIsPlaying(true);
+          }}
           onPause={() => setIsPlaying(false)}
           onEnded={() => setIsPlaying(false)}
+          onError={() => {
+            setIsPlaying(false);
+            const msg = 'Gagal memutar video. File belum lengkap atau tidak didukung.';
+            setVideoError(msg);
+            onShowToast(msg);
+          }}
           className="w-full h-full max-h-full object-contain"
         />
 
+        {videoError && (
+          <div className="absolute inset-x-4 top-4 rounded-xl bg-[#EF4444]/15 border border-[#EF4444]/40 px-3.5 py-2.5 text-center">
+            <p className="text-xs font-semibold text-[#FCA5A5]">{videoError}</p>
+          </div>
+        )}
+
         {/* Large Center Play Button when Paused */}
-        {!isPlaying && (
+        {!isPlaying && !videoError && (
           <button
             type="button"
             onClick={(e) => {
@@ -311,14 +335,32 @@ export const VideoPlayerModal: React.FC<VideoPlayerModalProps> = ({
         <div className="grid grid-cols-2 gap-2.5">
           <button
             type="button"
+            disabled={isSaving}
             onClick={async () => {
-              const msg = await downloadMediaItem(item);
-              onShowToast(msg);
+              if (isSaving) return;
+              setIsSaving(true);
+              try {
+                const res = await saveMediaItemResult(item, 'SAVERLY/Video');
+                if (res.ok) {
+                  setIsSaved(true);
+                  onShowToast('Berhasil disimpan');
+                } else {
+                  onShowToast(res.message);
+                }
+              } finally {
+                setIsSaving(false);
+              }
             }}
-            className="h-[46px] rounded-xl bg-white text-black font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-neutral-200 cursor-pointer whitespace-nowrap"
+            className={`h-[46px] rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+              isSaved
+                ? 'bg-emerald-600 text-white'
+                : 'bg-white text-black hover:bg-neutral-200'
+            }`}
           >
             <Download className="w-4 h-4" />
-            <span>SIMPAN</span>
+            <span>
+              {isSaving ? 'MENYIMPAN...' : isSaved ? 'TERSIMPAN ✓' : 'SIMPAN'}
+            </span>
           </button>
 
           <button

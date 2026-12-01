@@ -2,6 +2,8 @@ package com.saverly.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.KeyguardManager;
+import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
 import android.os.Build;
@@ -54,6 +56,13 @@ import java.util.concurrent.atomic.AtomicInteger;
                 Manifest.permission.WRITE_EXTERNAL_STORAGE
             },
             alias = "legacyStorage"
+        ),
+        @Permission(
+            strings = {
+                Manifest.permission.READ_MEDIA_IMAGES,
+                Manifest.permission.READ_MEDIA_VIDEO
+            },
+            alias = "readMedia"
         )
     }
 )
@@ -79,12 +88,35 @@ public class SaverlyPlugin extends Plugin {
         JSObject ret = new JSObject();
         ret.put("notificationListener", SaverlyMediaHelper.isNotificationListenerEnabled(getContext()));
         ret.put("allFilesAccess", SaverlyMediaHelper.hasAllFilesAccess(getContext()));
+        ret.put("readMediaImages", SaverlyMediaHelper.hasReadMediaImagesPermission(getContext()));
+        ret.put("readMediaVideo", SaverlyMediaHelper.hasReadMediaVideoPermission(getContext()));
+        ret.put("canReadMedia", SaverlyMediaHelper.hasAnyMediaAccess(getContext()));
         ret.put("postNotifications", SaverlyMediaHelper.hasPostNotificationsPermission(getContext()));
         ret.put("contacts", SaverlyMediaHelper.hasContactsPermission(getContext()));
         ret.put("safFolder", SaverlyMediaHelper.hasSafStatusesPermission(getContext()));
         ret.put("biometricStatus", bioStatus);
         ret.put("biometricSupported", "AVAILABLE".equals(bioStatus));
         return ret;
+    }
+
+    @PluginMethod
+    public void requestReadMediaPermissions(PluginCall call) {
+        if (SaverlyMediaHelper.hasReadMediaImagesPermission(getContext())
+            && SaverlyMediaHelper.hasReadMediaVideoPermission(getContext())) {
+            call.resolve(buildPermissionsSnapshot());
+            return;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requestPermissionForAlias("readMedia", call, "onReadMediaPermResult");
+        } else {
+            requestPermissionForAlias("legacyStorage", call, "onReadMediaPermResult");
+        }
+    }
+
+    @PermissionCallback
+    private void onReadMediaPermResult(PluginCall call) {
+        if (call == null) return;
+        call.resolve(buildPermissionsSnapshot());
     }
 
     @PluginMethod
@@ -373,6 +405,161 @@ public class SaverlyPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void setSecureFlag(PluginCall call) {
+        boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
+        SaverlySecurePrefs.setAppLockEnabledFlag(getContext(), enabled);
+        Activity activity = getActivity();
+        if (activity instanceof MainActivity) {
+            ((MainActivity) activity).applySecureFlag(enabled);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void saveAppLockPin(PluginCall call) {
+        String pin = call.getString("pin", "");
+        String lockMethod = call.getString("lockMethod", "PIN");
+        String primaryMode = call.getString("primaryMode", "PIN");
+        String lockTimeout = call.getString("lockTimeout", "IMMEDIATE");
+        try {
+            SaverlySecurePrefs.savePin(getContext(), pin, lockMethod, primaryMode, lockTimeout);
+            Activity activity = getActivity();
+            if (activity instanceof MainActivity) {
+                ((MainActivity) activity).applySecureFlag(true);
+            }
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Gagal menyimpan PIN terenkripsi.", e);
+        }
+    }
+
+    @PluginMethod
+    public void verifyAppLockPin(PluginCall call) {
+        String pin = call.getString("pin", "");
+        boolean ok = SaverlySecurePrefs.verifyPin(getContext(), pin);
+        JSObject ret = new JSObject();
+        ret.put("ok", ok);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void clearAppLockPin(PluginCall call) {
+        SaverlySecurePrefs.clearLock(getContext());
+        Activity activity = getActivity();
+        if (activity instanceof MainActivity) {
+            ((MainActivity) activity).applySecureFlag(false);
+        }
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void authenticateDeviceCredential(PluginCall call) {
+        KeyguardManager km = (KeyguardManager) getContext().getSystemService(Context.KEYGUARD_SERVICE);
+        if (km == null || !km.isDeviceSecure()) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("noDeviceLock", true);
+            ret.put("error", "Perangkat belum memiliki kunci layar (PIN/Pola/Sidik Jari). Aktifkan kunci layar HP terlebih dahulu.");
+            call.resolve(ret);
+            return;
+        }
+
+        Activity activity = getActivity();
+        if (activity == null) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "Activity tidak tersedia.");
+            call.resolve(ret);
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && activity instanceof FragmentActivity) {
+            int authenticators = BiometricManager.Authenticators.BIOMETRIC_STRONG
+                | BiometricManager.Authenticators.DEVICE_CREDENTIAL;
+            BiometricManager bm = BiometricManager.from(getContext());
+            if (bm.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS) {
+                activity.runOnUiThread(() -> {
+                    Executor executor = ContextCompat.getMainExecutor(getContext());
+                    final AtomicBoolean resolved = new AtomicBoolean(false);
+                    BiometricPrompt prompt = new BiometricPrompt(
+                        (FragmentActivity) activity,
+                        executor,
+                        new BiometricPrompt.AuthenticationCallback() {
+                            @Override
+                            public void onAuthenticationSucceeded(
+                                @NonNull BiometricPrompt.AuthenticationResult result
+                            ) {
+                                super.onAuthenticationSucceeded(result);
+                                if (resolved.compareAndSet(false, true)) {
+                                    JSObject ret = new JSObject();
+                                    ret.put("ok", true);
+                                    call.resolve(ret);
+                                }
+                            }
+
+                            @Override
+                            public void onAuthenticationError(int errorCode, @NonNull CharSequence errString) {
+                                super.onAuthenticationError(errorCode, errString);
+                                if (resolved.compareAndSet(false, true)) {
+                                    JSObject ret = new JSObject();
+                                    ret.put("ok", false);
+                                    ret.put("error", errString.toString());
+                                    call.resolve(ret);
+                                }
+                            }
+                        }
+                    );
+
+                    BiometricPrompt.PromptInfo promptInfo = new BiometricPrompt.PromptInfo.Builder()
+                        .setTitle("Verifikasi Kunci Layar HP")
+                        .setSubtitle("Konfirmasi sidik jari, pola, atau PIN perangkat untuk reset PIN SAVERLY")
+                        .setAllowedAuthenticators(authenticators)
+                        .build();
+
+                    prompt.authenticate(promptInfo);
+                });
+                return;
+            }
+        }
+
+        // Android 7 - 10 fallback via KeyguardManager device credential confirmation screen
+        try {
+            @SuppressWarnings("deprecation")
+            Intent credIntent = km.createConfirmDeviceCredentialIntent(
+                "Verifikasi Kunci Layar HP",
+                "Konfirmasi kunci layar perangkat untuk mereset PIN SAVERLY"
+            );
+            if (credIntent == null) {
+                JSObject ret = new JSObject();
+                ret.put("ok", false);
+                ret.put("error", "Verifikasi kunci perangkat tidak tersedia.");
+                call.resolve(ret);
+                return;
+            }
+            startActivityForResult(call, credIntent, "onDeviceCredentialResult");
+        } catch (Exception e) {
+            JSObject ret = new JSObject();
+            ret.put("ok", false);
+            ret.put("error", "Gagal membuka verifikasi kunci perangkat.");
+            call.resolve(ret);
+        }
+    }
+
+    @ActivityCallback
+    private void onDeviceCredentialResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        JSObject ret = new JSObject();
+        boolean ok = result.getResultCode() == Activity.RESULT_OK;
+        ret.put("ok", ok);
+        if (!ok) {
+            ret.put("error", "Verifikasi kunci layar dibatalkan.");
+        }
+        call.resolve(ret);
+    }
+
+    @PluginMethod
     public void setForegroundService(PluginCall call) {
         boolean enabled = Boolean.TRUE.equals(call.getBoolean("enabled", false));
         try {
@@ -494,7 +681,7 @@ public class SaverlyPlugin extends Plugin {
     @PluginMethod
     public void scanAllMedia(PluginCall call) {
         getBridge().execute(() -> {
-            JSONArray items = SaverlyMediaHelper.scanAllWhatsAppMedia();
+            JSONArray items = SaverlyMediaHelper.scanAllWhatsAppMedia(getContext());
             JSObject ret = new JSObject();
             try {
                 ret.put("items", new JSArray(items.toString()));
@@ -506,10 +693,65 @@ public class SaverlyPlugin extends Plugin {
     }
 
     @PluginMethod
+    public void attachMediaToMessage(PluginCall call) {
+        Long rawLong = call.getLong("messageId");
+        Integer rawInt = call.getInt("messageId");
+        long messageId = rawLong != null ? rawLong : (rawInt != null ? rawInt.longValue() : 0L);
+        String mediaPath = call.getString("mediaPath", "");
+        String mediaType = call.getString("mediaType", "");
+        SaverlyNativeStore.getInstance(getContext()).attachMediaToMessage(messageId, mediaPath, mediaType);
+        call.resolve();
+    }
+
+    @PluginMethod
+    public void getVideoThumbnail(PluginCall call) {
+        String sourcePath = call.getString("sourcePath", "");
+        if (sourcePath == null || sourcePath.trim().isEmpty()) {
+            JSObject ret = new JSObject();
+            ret.put("thumbnailUri", "");
+            call.resolve(ret);
+            return;
+        }
+        getBridge().execute(() -> {
+            String thumbUri = SaverlyMediaHelper.getOrGenerateVideoThumbnail(getContext(), sourcePath);
+            JSObject ret = new JSObject();
+            ret.put("thumbnailUri", thumbUri != null ? thumbUri : "");
+            call.resolve(ret);
+        });
+    }
+
+    @PluginMethod
+    public void openNativeVideoPlayer(PluginCall call) {
+        String videoPath = call.getString("videoPath", "");
+        String videoName = call.getString("videoName", "Video WhatsApp");
+        if (videoPath == null || videoPath.trim().isEmpty()) {
+            call.reject("Path video tidak ditemukan.");
+            return;
+        }
+        Activity activity = getActivity();
+        if (activity == null) {
+            call.reject("Activity tidak tersedia.");
+            return;
+        }
+        try {
+            Intent intent = new Intent(activity, SaverlyVideoPlayerActivity.class);
+            intent.putExtra(SaverlyVideoPlayerActivity.EXTRA_VIDEO_PATH, videoPath);
+            intent.putExtra(SaverlyVideoPlayerActivity.EXTRA_VIDEO_NAME, videoName);
+            activity.startActivity(intent);
+            JSObject ret = new JSObject();
+            ret.put("ok", true);
+            call.resolve(ret);
+        } catch (Exception e) {
+            call.reject("Gagal membuka pemutar video.", e);
+        }
+    }
+
+    @PluginMethod
     public void saveMediaToSaverly(PluginCall call) {
         String sourcePath = call.getString("sourcePath", "");
         String fileName = call.getString("fileName", "");
         boolean isVideo = Boolean.TRUE.equals(call.getBoolean("isVideo", false));
+        String subFolder = call.getString("subFolder", null);
 
         getBridge().execute(() -> {
             try {
@@ -517,31 +759,18 @@ public class SaverlyPlugin extends Plugin {
                     getContext(),
                     sourcePath,
                     fileName,
-                    isVideo
+                    isVideo,
+                    subFolder
                 );
                 JSObject ret = new JSObject();
                 ret.put("savedPath", saved.getAbsolutePath());
-                ret.put("message", "Tersimpan di folder Saverly: " + saved.getName());
+                ret.put("message", "Berhasil disimpan");
                 call.resolve(ret);
             } catch (Exception e) {
-                call.reject("Gagal menyimpan media ke folder Saverly.", e);
-            }
-        });
-    }
-
-    @PluginMethod
-    public void saveStickerToStorage(PluginCall call) {
-        String fileName = call.getString("fileName", "STK-" + System.currentTimeMillis() + ".webp");
-        String dataUrl = call.getString("dataUrl", "");
-
-        getBridge().execute(() -> {
-            try {
-                File saved = SaverlyMediaHelper.saveStickerDataUrl(getContext(), fileName, dataUrl);
-                JSObject ret = new JSObject();
-                ret.put("savedPath", saved.getAbsolutePath());
-                call.resolve(ret);
-            } catch (Exception e) {
-                call.reject("Gagal menyimpan stiker ke penyimpanan.", e);
+                String msg = e.getMessage() != null && e.getMessage().contains("tidak ditemukan")
+                    ? "File belum ditemukan, buka WhatsApp dulu agar file ter-download"
+                    : ("Gagal menyimpan media: " + (e.getMessage() != null ? e.getMessage() : "Izin penyimpanan diperlukan"));
+                call.reject(msg, e);
             }
         });
     }
@@ -643,25 +872,5 @@ public class SaverlyPlugin extends Plugin {
             SaverlyMediaHelper.deleteSavedStatusFile(getContext(), savedPath);
             call.resolve();
         });
-    }
-
-    @PluginMethod
-    public void getAutoResponseHistory(PluginCall call) {
-        getBridge().execute(() -> {
-            JSONArray items = SaverlyNativeStore.getInstance(getContext()).getAutoResponseHistoryJson();
-            JSObject ret = new JSObject();
-            try {
-                ret.put("items", new JSArray(items.toString()));
-            } catch (Exception e) {
-                ret.put("items", new JSArray());
-            }
-            call.resolve(ret);
-        });
-    }
-
-    @PluginMethod
-    public void clearAutoResponseHistory(PluginCall call) {
-        SaverlyNativeStore.getInstance(getContext()).clearAutoResponseHistoryAndCooldowns();
-        call.resolve();
     }
 }

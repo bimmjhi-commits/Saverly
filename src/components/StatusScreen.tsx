@@ -1,6 +1,8 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
+  Check,
   Download,
+  EyeOff,
   FolderPlus,
   Play,
   RefreshCw,
@@ -8,12 +10,15 @@ import {
   X,
 } from 'lucide-react';
 import { LocalMediaItem } from '../types/saverly';
-import { downloadMediaItem, shareMediaItem } from '../utils/mediaStore';
+import { saveMediaItemResult, shareMediaItem } from '../utils/mediaStore';
 import {
   isNativeAndroid,
+  openNativeVideoPlayer,
   requestNativeAllFilesAccess,
 } from '../services/nativeBridge';
 import { VideoPlayerModal } from './VideoPlayerModal';
+import { VideoThumbnail } from './VideoThumbnail';
+import { ZoomableImage } from './ZoomableImage';
 
 type StatusFilter = 'ALL' | 'PHOTO' | 'VIDEO';
 
@@ -22,7 +27,8 @@ interface StatusScreenProps {
   mediaPermGranted: boolean;
   mediaFolderEnabled: boolean;
   onFilesSelected: (files: FileList, isStatus?: boolean) => void;
-  onRefresh: () => void;
+  onRefresh: () => Promise<number | void> | void;
+  onExcludeAutoSvCreator?: (creatorName: string) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -61,12 +67,21 @@ function formatIndonesianTimestamp(timestamp: number): string {
   }
 }
 
+function deriveStatusCreatorName(item: LocalMediaItem): string {
+  const pathLower = (item.filePath || '').toLowerCase();
+  if (pathLower.includes('w4b') || pathLower.includes('business')) {
+    return 'Kontak WA Business';
+  }
+  return 'Kontak WhatsApp';
+}
+
 export const StatusScreen: React.FC<StatusScreenProps> = ({
   items,
   mediaPermGranted,
   mediaFolderEnabled,
   onFilesSelected,
   onRefresh,
+  onExcludeAutoSvCreator,
   onShowToast,
 }) => {
   const [filter, setFilter] = useState<StatusFilter>('ALL');
@@ -75,9 +90,15 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
   const [savingAll, setSavingAll] = useState(false);
   const [savingProgress, setSavingProgress] = useState<string | null>(null);
   const [allSaved, setAllSaved] = useState(false);
+  const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
+  const [savingIds, setSavingIds] = useState<Record<string, boolean>>({});
+  const [refreshing, setRefreshing] = useState(false);
+  const [contextItem, setContextItem] = useState<LocalMediaItem | null>(null);
 
   const folderInputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const longPressTimerRef = useRef<number | null>(null);
+  const suppressNextClickRef = useRef(false);
 
   const filtered = useMemo(() => {
     return items.filter((item) => {
@@ -86,6 +107,23 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
       return true;
     });
   }, [items, filter]);
+
+  const handleManualRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const count = await onRefresh();
+      onShowToast(
+        typeof count === 'number'
+          ? `Status diperbarui (${count} file)`
+          : 'Status diperbarui'
+      );
+    } catch {
+      onShowToast('Gagal memuat ulang daftar status.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleTriggerFolderPicker = () => {
     if (isNativeAndroid()) {
@@ -106,23 +144,92 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
     }
   };
 
+  const handleOpenStatusItem = async (item: LocalMediaItem) => {
+    if (suppressNextClickRef.current) {
+      suppressNextClickRef.current = false;
+      return;
+    }
+    if (item.sizeBytes <= 0 || (!item.dataUrl && !item.filePath)) {
+      onShowToast('Tonton status di WhatsApp sampai habis agar bisa tersimpan');
+      return;
+    }
+    if (item.isVideo && isNativeAndroid()) {
+      const nativePath = item.filePath || item.dataUrl;
+      if (nativePath) {
+        const opened = await openNativeVideoPlayer(nativePath, item.name);
+        if (opened) return;
+      }
+    }
+    setSelectedItem(item);
+  };
+
+  const handleSaveSingle = async (item: LocalMediaItem, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (savingIds[item.id]) return;
+    if (item.sizeBytes <= 0 || (!item.dataUrl && !item.filePath)) {
+      onShowToast('Tonton status di WhatsApp sampai habis agar bisa tersimpan');
+      return;
+    }
+    setSavingIds((prev) => ({ ...prev, [item.id]: true }));
+    try {
+      const res = await saveMediaItemResult(
+        item,
+        item.isVideo ? 'SAVERLY/Video' : 'SAVERLY/Foto'
+      );
+      if (res.ok) {
+        setSavedIds((prev) => ({ ...prev, [item.id]: true }));
+        onShowToast('Berhasil disimpan');
+      } else {
+        onShowToast(res.message);
+      }
+    } finally {
+      setSavingIds((prev) => ({ ...prev, [item.id]: false }));
+    }
+  };
+
   const handleSaveAll = async () => {
     if (filtered.length === 0) return;
     setSavingAll(true);
     let count = 0;
     for (let i = 0; i < filtered.length; i++) {
+      const item = filtered[i];
+      if (item.sizeBytes <= 0) continue;
       setSavingProgress(`Menyimpan ${i + 1}/${filtered.length}...`);
-      try {
-        await downloadMediaItem(filtered[i]);
+      const res = await saveMediaItemResult(
+        item,
+        item.isVideo ? 'SAVERLY/Video' : 'SAVERLY/Foto'
+      );
+      if (res.ok) {
+        setSavedIds((prev) => ({ ...prev, [item.id]: true }));
         count++;
-      } catch {
-        // ignore individual error
       }
     }
     setSavingAll(false);
     setSavingProgress(null);
-    setAllSaved(true);
-    onShowToast(`Berhasil menyimpan ${count} file.`);
+    if (count > 0) {
+      setAllSaved(true);
+      onShowToast(`Berhasil menyimpan ${count} file.`);
+    } else {
+      onShowToast('Tonton status di WhatsApp sampai habis agar bisa tersimpan');
+    }
+  };
+
+  const startLongPress = (item: LocalMediaItem) => {
+    if (!onExcludeAutoSvCreator) return;
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+    }
+    longPressTimerRef.current = window.setTimeout(() => {
+      suppressNextClickRef.current = true;
+      setContextItem(item);
+    }, 520);
+  };
+
+  const cancelLongPress = () => {
+    if (longPressTimerRef.current) {
+      window.clearTimeout(longPressTimerRef.current);
+      longPressTimerRef.current = null;
+    }
   };
 
   return (
@@ -197,12 +304,12 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
 
           <button
             type="button"
-            onClick={onRefresh}
+            onClick={() => void handleManualRefresh()}
             aria-label="Refresh"
             title="Refresh"
             className="w-10 h-10 rounded-xl bg-[#121212] border border-[#262626] flex items-center justify-center text-[#888888] hover:text-white cursor-pointer shrink-0"
           >
-            <RefreshCw className="w-4 h-4" />
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-white' : ''}`} />
           </button>
         </div>
       </div>
@@ -268,7 +375,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
           <div className="space-y-1">
             <p className="text-base font-bold text-white">Belum ada status</p>
             <p className="text-xs text-[#888888] max-w-xs leading-relaxed">
-              Tonton status WhatsApp Anda terlebih dahulu, lalu kembali ke sini dan klik Refresh.
+              Tonton status di WhatsApp sampai habis agar bisa tersimpan, lalu kembali ke sini dan ketuk Refresh.
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-2 pt-2">
@@ -281,7 +388,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
             </button>
             <button
               type="button"
-              onClick={onRefresh}
+              onClick={() => void handleManualRefresh()}
               className="h-10 px-4 rounded-xl bg-[#181818] border border-[#262626] text-white font-semibold text-xs hover:bg-[#222222] cursor-pointer"
             >
               Refresh Status
@@ -297,41 +404,59 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
             onClick={handleSaveAll}
             className={`w-full h-12 rounded-xl font-bold text-xs tracking-wide flex items-center justify-center gap-2 transition-colors cursor-pointer shadow-lg ${
               allSaved
-                ? 'bg-[#181818] border border-[#262626] text-[#888888] cursor-default'
+                ? 'bg-emerald-600 text-white'
                 : 'bg-white text-black hover:bg-neutral-200'
             }`}
           >
-            <Download className="w-4 h-4" />
+            {allSaved ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
             <span>
               {savingAll
                 ? savingProgress || 'Menyimpan...'
                 : allSaved
-                  ? 'TERSIMPAN SEMUA'
+                  ? 'TERSIMPAN SEMUA ✓'
                   : 'SIMPAN SEMUA'}
             </span>
           </button>
 
-          {/* 3-Column Grid with 12dp rounded corners, portrait aspect ratio */}
+          {/* 3-Column Grid */}
           <div className="grid grid-cols-3 gap-2.5">
             {filtered.map((item) => {
               const rawDuration = item.durationSec ?? durationsById[item.id];
               const durationText = formatThumbnailDuration(rawDuration);
+              const isSaved = Boolean(savedIds[item.id]);
+              const isSaving = Boolean(savingIds[item.id]);
+              const isIncomplete = item.sizeBytes <= 0;
 
               return (
                 <div
                   key={item.id}
-                  onClick={() => setSelectedItem(item)}
-                  className="relative group rounded-[12px] bg-[#121212] border border-[#222222] overflow-hidden aspect-[3/4] hover:border-[#444444] transition-all cursor-pointer flex flex-col justify-between shadow-sm"
+                  onClick={() => void handleOpenStatusItem(item)}
+                  onContextMenu={(e) => {
+                    if (!onExcludeAutoSvCreator) return;
+                    e.preventDefault();
+                    setContextItem(item);
+                  }}
+                  onTouchStart={() => startLongPress(item)}
+                  onTouchEnd={cancelLongPress}
+                  onTouchCancel={cancelLongPress}
+                  onTouchMove={cancelLongPress}
+                  onMouseDown={() => startLongPress(item)}
+                  onMouseUp={cancelLongPress}
+                  onMouseLeave={cancelLongPress}
+                  className="relative group rounded-[12px] bg-[#121212] border border-[#222222] overflow-hidden aspect-[3/4] hover:border-[#444444] transition-all cursor-pointer flex flex-col justify-between shadow-sm select-none"
                 >
-                  <div className="absolute inset-0 bg-[#0A0A0A] flex items-center justify-center overflow-hidden">
-                    {item.isVideo ? (
-                      <video
-                        src={item.dataUrl}
-                        muted
-                        playsInline
-                        preload="metadata"
-                        onLoadedMetadata={(e) => {
-                          const dur = e.currentTarget.duration;
+                  <div className="absolute inset-0 bg-[#0A0A0A] flex items-center justify-center overflow-hidden pointer-events-none">
+                    {isIncomplete ? (
+                      <div className="p-2 text-center">
+                        <p className="text-[10px] text-[#AAAAAA] leading-snug">
+                          Tonton status di WhatsApp sampai habis agar bisa tersimpan
+                        </p>
+                      </div>
+                    ) : item.isVideo ? (
+                      <VideoThumbnail
+                        item={item}
+                        className="w-full h-full object-cover pointer-events-none"
+                        onDurationDetected={(dur) => {
                           if (
                             Number.isFinite(dur) &&
                             dur > 0 &&
@@ -341,7 +466,6 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
                             setDurationsById((prev) => ({ ...prev, [item.id]: dur }));
                           }
                         }}
-                        className="w-full h-full object-cover"
                       />
                     ) : (
                       <img
@@ -352,19 +476,20 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
                     )}
                   </div>
 
-                  {/* Top-Right Download Button inside semi-transparent black circle */}
+                  {/* Top-Right Download Button */}
                   <div className="absolute top-2 right-2 z-10">
                     <button
                       type="button"
-                      aria-label="Unduh"
-                      onClick={async (e) => {
-                        e.stopPropagation();
-                        const msg = await downloadMediaItem(item);
-                        onShowToast(msg);
-                      }}
-                      className="w-8 h-8 rounded-full bg-black/60 backdrop-blur-md border border-white/20 flex items-center justify-center text-white hover:bg-black/85 cursor-pointer shadow"
+                      disabled={isSaving}
+                      aria-label={isSaved ? 'Tersimpan' : 'Unduh'}
+                      onClick={(e) => void handleSaveSingle(item, e)}
+                      className={`w-8 h-8 rounded-full backdrop-blur-md border flex items-center justify-center cursor-pointer shadow ${
+                        isSaved
+                          ? 'bg-emerald-600 border-emerald-400 text-white'
+                          : 'bg-black/60 border-white/20 text-white hover:bg-black/85'
+                      }`}
                     >
-                      <Download className="w-4 h-4" />
+                      {isSaved ? <Check className="w-4 h-4" /> : <Download className="w-4 h-4" />}
                     </button>
                   </div>
 
@@ -401,6 +526,50 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
         </div>
       )}
 
+      {/* Long-press Action Dialog: Jangan Auto-Save orang ini */}
+      {contextItem && onExcludeAutoSvCreator && (
+        <div
+          onClick={() => setContextItem(null)}
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-sm rounded-[20px] bg-[#121212] border border-[#262626] p-5 space-y-4"
+          >
+            <div>
+              <p className="text-[11px] font-mono text-[#888888] tracking-wider">
+                OPSI AUTO SV STATUS
+              </p>
+              <h2 className="text-base font-bold text-white mt-0.5 truncate">
+                {deriveStatusCreatorName(contextItem)}
+              </h2>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                const creator = deriveStatusCreatorName(contextItem);
+                onExcludeAutoSvCreator(creator);
+                setContextItem(null);
+                onShowToast(`Auto SV tidak akan menyimpan status ${creator}`);
+              }}
+              className="w-full h-12 rounded-xl bg-[#0A0A0A] border border-[#FF6B00]/45 text-[#FF6B00] text-xs font-bold flex items-center justify-center gap-2 hover:bg-[#FF6B00]/10 cursor-pointer"
+            >
+              <EyeOff className="w-4 h-4" />
+              <span>Jangan Auto-Save orang ini</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setContextItem(null)}
+              className="w-full h-10 rounded-xl text-xs font-semibold text-[#AAAAAA] hover:bg-[#1A1A1A] cursor-pointer"
+            >
+              Tutup
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Fullscreen Video Player Modal */}
       {selectedItem && selectedItem.isVideo && (
         <VideoPlayerModal
@@ -410,7 +579,7 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
         />
       )}
 
-      {/* Fullscreen Photo Lightbox */}
+      {/* Fullscreen Zoomable Photo Lightbox */}
       {selectedItem && !selectedItem.isVideo && (
         <div className="fixed inset-0 z-50 bg-black/95 flex flex-col justify-between p-4">
           <div className="flex items-center justify-between border-b border-[#222222] pb-3">
@@ -433,24 +602,28 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
           </div>
 
           <div className="flex-1 flex items-center justify-center overflow-hidden my-4">
-            <img
-              src={selectedItem.dataUrl}
-              alt={selectedItem.name}
-              className="max-h-full max-w-full object-contain rounded-xl"
-            />
+            <ZoomableImage src={selectedItem.dataUrl} alt={selectedItem.name} />
           </div>
 
           <div className="w-full max-w-lg mx-auto grid grid-cols-2 gap-3 pt-2">
             <button
               type="button"
-              onClick={async () => {
-                const msg = await downloadMediaItem(selectedItem);
-                onShowToast(msg);
-              }}
-              className="h-12 rounded-xl bg-white text-black font-bold text-xs flex items-center justify-center gap-2 hover:bg-neutral-200 cursor-pointer shadow-lg whitespace-nowrap"
+              disabled={Boolean(savingIds[selectedItem.id])}
+              onClick={() => void handleSaveSingle(selectedItem)}
+              className={`h-12 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg whitespace-nowrap transition-colors ${
+                savedIds[selectedItem.id]
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-white text-black hover:bg-neutral-200'
+              }`}
             >
               <Download className="w-4 h-4" />
-              <span>SIMPAN</span>
+              <span>
+                {savingIds[selectedItem.id]
+                  ? 'MENYIMPAN...'
+                  : savedIds[selectedItem.id]
+                    ? 'TERSIMPAN ✓'
+                    : 'SIMPAN'}
+              </span>
             </button>
 
             <button
@@ -472,3 +645,4 @@ export const StatusScreen: React.FC<StatusScreenProps> = ({
 };
 
 export default StatusScreen;
+

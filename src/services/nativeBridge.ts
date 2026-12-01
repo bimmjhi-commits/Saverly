@@ -1,7 +1,6 @@
 import { Capacitor, PluginListenerHandle, registerPlugin } from '@capacitor/core';
 import {
   ActivityLogEntity,
-  AutoResponseHistoryItem,
   AutoSavedStatusRecord,
   LocalMediaItem,
   SavedMessageEntity,
@@ -11,6 +10,9 @@ import {
 export interface NativePermissionsStatus {
   notificationListener: boolean;
   allFilesAccess: boolean;
+  readMediaImages?: boolean;
+  readMediaVideo?: boolean;
+  canReadMedia?: boolean;
   postNotifications: boolean;
   contacts?: boolean;
   safFolder?: boolean;
@@ -35,6 +37,7 @@ interface NativeMediaRawItem {
   isVideo: boolean;
   isStatus: boolean;
   category?: LocalMediaItem['category'];
+  thumbnailUri?: string;
   durationSec?: number;
   sizeBytes: number;
   lastModifiedMs: number;
@@ -48,6 +51,8 @@ interface NativeAutoSavedRawItem {
   isVideo: boolean;
   mimeType: string;
   savedPath: string;
+  thumbnailUri?: string;
+  contentHash?: string;
   quality: 'ORIGINAL' | 'COMPRESSED';
   sizeBytes: number;
   savedAtMs: number;
@@ -58,6 +63,7 @@ interface SaverlyNativePlugin {
   openNotificationAccessSettings(): Promise<NativePermissionsStatus>;
   requestNotificationPermissions(): Promise<NativePermissionsStatus>;
   requestAllFilesAccess(): Promise<NativePermissionsStatus>;
+  requestReadMediaPermissions(): Promise<NativePermissionsStatus>;
   requestPostNotificationsPermission(): Promise<NativePermissionsStatus>;
   requestContactsPermission(): Promise<NativePermissionsStatus>;
   requestSafStatusesFolder(): Promise<NativePermissionsStatus>;
@@ -65,8 +71,6 @@ interface SaverlyNativePlugin {
   runAutoSvNow(): Promise<{ savedCount: number; items: NativeAutoSavedRawItem[] }>;
   getAutoSavedStatuses(): Promise<{ items: NativeAutoSavedRawItem[] }>;
   deleteAutoSavedStatus(options: { id: string }): Promise<void>;
-  getAutoResponseHistory(): Promise<{ items: AutoResponseHistoryItem[] }>;
-  clearAutoResponseHistory(): Promise<void>;
   checkBiometricSupport(): Promise<{
     available: boolean;
     status: 'AVAILABLE' | 'NONE_ENROLLED' | 'UNSUPPORTED';
@@ -76,12 +80,35 @@ interface SaverlyNativePlugin {
     subtitle?: string;
     negativeText?: string;
   }): Promise<NativeBiometricResult>;
+  setSecureFlag(options: { enabled: boolean }): Promise<void>;
+  saveAppLockPin(options: {
+    pin: string;
+    lockMethod: string;
+    primaryMode: string;
+    lockTimeout: string;
+  }): Promise<{ ok: boolean }>;
+  verifyAppLockPin(options: { pin: string }): Promise<{ ok: boolean }>;
+  clearAppLockPin(): Promise<void>;
+  authenticateDeviceCredential(): Promise<{
+    ok: boolean;
+    noDeviceLock?: boolean;
+    error?: string;
+  }>;
   setForegroundService(options: { enabled: boolean }): Promise<void>;
   syncSettings(options: { settingsJson: string }): Promise<void>;
   getMessages(): Promise<{
-    messages: (SavedMessageEntity & { avatarPath?: string })[];
+    messages: (SavedMessageEntity & {
+      avatarPath?: string;
+      mediaPath?: string;
+      mediaType?: 'PHOTO' | 'VIDEO' | 'STICKER' | '';
+    })[];
     logs: ActivityLogEntity[];
   }>;
+  attachMediaToMessage(options: {
+    messageId: number;
+    mediaPath: string;
+    mediaType: string;
+  }): Promise<void>;
   clearConversations(options: { senders: string[] }): Promise<void>;
   deleteThread(options: { conversationTitle: string; isGroup: boolean }): Promise<void>;
   exportChatText(options: {
@@ -97,11 +124,15 @@ interface SaverlyNativePlugin {
     sourcePath: string;
     fileName: string;
     isVideo: boolean;
+    subFolder?: string;
   }): Promise<{ savedPath: string; message: string }>;
-  saveStickerToStorage(options: {
-    fileName: string;
-    dataUrl: string;
-  }): Promise<{ savedPath: string }>;
+  getVideoThumbnail(options: {
+    sourcePath: string;
+  }): Promise<{ thumbnailUri: string }>;
+  openNativeVideoPlayer(options: {
+    videoPath: string;
+    videoName: string;
+  }): Promise<{ ok: boolean }>;
   shareLocalFile(options: {
     sourcePath: string;
     mimeType: string;
@@ -124,6 +155,10 @@ function mapRawMediaItems(rawItems: NativeMediaRawItem[]): LocalMediaItem[] {
     name: item.name,
     dataUrl: Capacitor.convertFileSrc(item.fileUri || item.filePath),
     filePath: item.filePath,
+    thumbnailUrl:
+      item.thumbnailUri && item.thumbnailUri.trim().length > 0
+        ? Capacitor.convertFileSrc(item.thumbnailUri)
+        : undefined,
     mimeType: item.mimeType,
     isVideo: Boolean(item.isVideo),
     isStatus: Boolean(item.isStatus),
@@ -144,6 +179,11 @@ function mapRawAutoSavedItems(rawItems: NativeAutoSavedRawItem[]): AutoSavedStat
     mimeType: item.mimeType,
     savedPath: item.savedPath,
     dataUrl: Capacitor.convertFileSrc(item.savedPath),
+    thumbnailUrl:
+      item.thumbnailUri && item.thumbnailUri.trim().length > 0
+        ? Capacitor.convertFileSrc(item.thumbnailUri)
+        : undefined,
+    contentHash: item.contentHash,
     quality: item.quality === 'COMPRESSED' ? 'COMPRESSED' : 'ORIGINAL',
     sizeBytes: Number(item.sizeBytes || 0),
     savedAtMs: Number(item.savedAtMs || Date.now()),
@@ -181,6 +221,15 @@ export async function requestNativeAllFilesAccess(): Promise<NativePermissionsSt
   if (!isNativeAndroid()) return null;
   try {
     return await SaverlyNative.requestAllFilesAccess();
+  } catch {
+    return null;
+  }
+}
+
+export async function requestNativeReadMediaPermissions(): Promise<NativePermissionsStatus | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    return await SaverlyNative.requestReadMediaPermissions();
   } catch {
     return null;
   }
@@ -260,25 +309,6 @@ export async function deleteNativeAutoSavedStatus(id: string): Promise<void> {
   }
 }
 
-export async function fetchNativeAutoResponseHistory(): Promise<AutoResponseHistoryItem[] | null> {
-  if (!isNativeAndroid()) return null;
-  try {
-    const res = await SaverlyNative.getAutoResponseHistory();
-    return res.items || [];
-  } catch {
-    return [];
-  }
-}
-
-export async function clearNativeAutoResponseHistory(): Promise<void> {
-  if (!isNativeAndroid()) return;
-  try {
-    await SaverlyNative.clearAutoResponseHistory();
-  } catch {
-    // Ignore
-  }
-}
-
 export async function checkNativeBiometricSupport(): Promise<{
   available: boolean;
   status: 'AVAILABLE' | 'NONE_ENROLLED' | 'UNSUPPORTED';
@@ -305,6 +335,64 @@ export async function authenticateNativeBiometric(options?: {
     return await SaverlyNative.authenticateBiometric(options);
   } catch {
     return { ok: false, error: 'Gagal membuka verifikasi sidik jari' };
+  }
+}
+
+export async function setNativeSecureFlag(enabled: boolean): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await SaverlyNative.setSecureFlag({ enabled });
+  } catch {
+    // Ignore when bridge not ready
+  }
+}
+
+export async function saveNativeAppLockPin(options: {
+  pin: string;
+  lockMethod: string;
+  primaryMode: string;
+  lockTimeout: string;
+}): Promise<boolean> {
+  if (!isNativeAndroid()) return false;
+  try {
+    const res = await SaverlyNative.saveAppLockPin(options);
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function verifyNativeAppLockPin(pin: string): Promise<boolean | null> {
+  if (!isNativeAndroid()) return null;
+  try {
+    const res = await SaverlyNative.verifyAppLockPin({ pin });
+    return Boolean(res?.ok);
+  } catch {
+    return null;
+  }
+}
+
+export async function clearNativeAppLockPin(): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await SaverlyNative.clearAppLockPin();
+  } catch {
+    // Ignore
+  }
+}
+
+export async function authenticateNativeDeviceCredential(): Promise<{
+  ok: boolean;
+  noDeviceLock?: boolean;
+  error?: string;
+}> {
+  if (!isNativeAndroid()) {
+    return { ok: false, error: 'Bukan perangkat Android native' };
+  }
+  try {
+    return await SaverlyNative.authenticateDeviceCredential();
+  } catch {
+    return { ok: false, error: 'Verifikasi kunci layar perangkat gagal.' };
   }
 }
 
@@ -336,11 +424,36 @@ export async function fetchNativeMessages(): Promise<{
           m.avatarPath && m.avatarPath.trim().length > 0
             ? Capacitor.convertFileSrc(m.avatarPath)
             : undefined,
+        mediaPath:
+          m.mediaPath && m.mediaPath.trim().length > 0
+            ? m.mediaPath
+            : undefined,
+        mediaUrl:
+          m.mediaPath && m.mediaPath.trim().length > 0
+            ? Capacitor.convertFileSrc(m.mediaPath)
+            : undefined,
+        mediaType:
+          m.mediaType === 'PHOTO' || m.mediaType === 'VIDEO' || m.mediaType === 'STICKER'
+            ? m.mediaType
+            : undefined,
       })),
       logs: res.logs || [],
     };
   } catch {
     return null;
+  }
+}
+
+export async function attachNativeMessageMedia(
+  messageId: number,
+  mediaPath: string,
+  mediaType: string
+): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await SaverlyNative.attachMediaToMessage({ messageId, mediaPath, mediaType });
+  } catch {
+    // Ignore
   }
 }
 
@@ -418,24 +531,66 @@ export async function scanNativeMediaAndStatuses(): Promise<LocalMediaItem[] | n
   }
 }
 
-export async function saveNativeMediaToSaverly(
-  item: LocalMediaItem
+const nativeVideoThumbRequests = new Map<string, Promise<string | null>>();
+
+export async function getNativeVideoThumbnail(
+  sourcePath?: string
 ): Promise<string | null> {
-  if (!isNativeAndroid() || !item.filePath) return null;
+  if (!isNativeAndroid() || !sourcePath || sourcePath.trim().length === 0) {
+    return null;
+  }
+  const key = sourcePath.trim();
+  const existing = nativeVideoThumbRequests.get(key);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const res = await SaverlyNative.getVideoThumbnail({ sourcePath: key });
+      const uri = res?.thumbnailUri?.trim();
+      if (!uri) return null;
+      return Capacitor.convertFileSrc(uri);
+    } catch {
+      return null;
+    }
+  })();
+
+  nativeVideoThumbRequests.set(key, task);
+  return task;
+}
+
+export async function openNativeVideoPlayer(
+  videoPath?: string,
+  videoName?: string
+): Promise<boolean> {
+  if (!isNativeAndroid() || !videoPath || videoPath.trim().length === 0) {
+    return false;
+  }
+  try {
+    const res = await SaverlyNative.openNativeVideoPlayer({
+      videoPath: videoPath.trim(),
+      videoName: videoName || 'Video WhatsApp',
+    });
+    return Boolean(res?.ok);
+  } catch {
+    return false;
+  }
+}
+
+export async function saveNativeMediaToSaverly(
+  item: LocalMediaItem,
+  subFolder?: string
+): Promise<string | null> {
+  if (!isNativeAndroid()) return null;
+  if (!item.filePath) {
+    throw new Error('File belum ditemukan, buka WhatsApp dulu agar file ter-download');
+  }
   const res = await SaverlyNative.saveMediaToSaverly({
     sourcePath: item.filePath,
     fileName: item.name,
     isVideo: item.isVideo,
+    subFolder,
   });
-  return res.message || `Tersimpan di folder Saverly: ${item.name}`;
-}
-
-export async function saveNativeSticker(
-  fileName: string,
-  dataUrl: string
-): Promise<void> {
-  if (!isNativeAndroid()) return;
-  await SaverlyNative.saveStickerToStorage({ fileName, dataUrl });
+  return res.message || 'Berhasil disimpan';
 }
 
 export async function shareNativeMediaItem(item: LocalMediaItem): Promise<boolean> {

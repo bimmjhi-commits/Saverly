@@ -5,7 +5,6 @@ import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
-import android.app.RemoteInput;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -45,7 +44,7 @@ public class SaverlyNotificationService extends NotificationListenerService {
 
     private static final String CHANNEL_ALERT_ID = "saverly_keyword_alerts";
     private static final Set<String> TARGET_PACKAGES = new HashSet<>(
-        Arrays.asList("com.whatsapp", "com.whatsapp.w4b", "com.gbwhatsapp")
+        Arrays.asList("com.whatsapp", "com.whatsapp.w4b")
     );
     private static final ExecutorService AUTO_SV_EXECUTOR = Executors.newSingleThreadExecutor();
     private static volatile long lastAutoSvScanMs = 0L;
@@ -59,6 +58,17 @@ public class SaverlyNotificationService extends NotificationListenerService {
         Notification notification = sbn.getNotification();
         if (notification == null) return;
         if ((notification.flags & Notification.FLAG_GROUP_SUMMARY) != 0) return;
+        if ((notification.flags & Notification.FLAG_ONGOING_EVENT) != 0) return;
+
+        String category = notification.category;
+        if (Notification.CATEGORY_CALL.equals(category)
+            || Notification.CATEGORY_PROGRESS.equals(category)
+            || Notification.CATEGORY_SERVICE.equals(category)
+            || Notification.CATEGORY_SYSTEM.equals(category)
+            || Notification.CATEGORY_TRANSPORT.equals(category)
+            || Notification.CATEGORY_STATUS.equals(category)) {
+            return;
+        }
 
         Bundle extras = notification.extras;
         if (extras == null) return;
@@ -71,11 +81,68 @@ public class SaverlyNotificationService extends NotificationListenerService {
 
         String rawTitle = titleCs != null ? titleCs.toString() : "";
         String rawText = textCs != null ? textCs.toString() : "";
-        if (rawTitle.trim().isEmpty() || rawText.trim().isEmpty()) return;
 
         CharSequence convCs = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE);
         String convTitle = convCs != null ? convCs.toString() : "";
         boolean isGroup = extras.getBoolean("android.isGroupConversation", false);
+
+        // Extract richer conversation/sender/self-user info from MessagingStyle when available
+        try {
+            NotificationCompat.MessagingStyle style =
+                NotificationCompat.MessagingStyle.extractMessagingStyleFromNotification(notification);
+            if (style != null) {
+                CharSequence styleConv = style.getConversationTitle();
+                if (styleConv != null && !styleConv.toString().trim().isEmpty()) {
+                    convTitle = styleConv.toString();
+                }
+                if (style.isGroupConversation()) {
+                    isGroup = true;
+                }
+                List<NotificationCompat.MessagingStyle.Message> msgs = style.getMessages();
+                if (msgs != null && !msgs.isEmpty()) {
+                    NotificationCompat.MessagingStyle.Message lastMsg = msgs.get(msgs.size() - 1);
+                    androidx.core.app.Person lastPerson = lastMsg.getPerson();
+                    androidx.core.app.Person selfUser = style.getUser();
+                    if (isSamePerson(lastPerson, selfUser)) {
+                        return;
+                    }
+                    String lastSenderName = (lastPerson != null && lastPerson.getName() != null)
+                        ? lastPerson.getName().toString().trim()
+                        : "";
+                    if (SaverlyNativeStore.isOwnAccountSender(lastSenderName)) {
+                        return;
+                    }
+                    if (!lastSenderName.isEmpty()) {
+                        if (!convTitle.trim().isEmpty()
+                            && !SaverlyNativeStore.normalizeConversationTitle(convTitle)
+                                .equalsIgnoreCase(SaverlyNativeStore.normalizeConversationTitle(lastSenderName))) {
+                            rawTitle = SaverlyNativeStore.normalizeConversationTitle(convTitle) + ": " + lastSenderName;
+                            isGroup = true;
+                        } else if (rawTitle.trim().isEmpty()) {
+                            rawTitle = lastSenderName;
+                        }
+                    }
+                    CharSequence msgTextCs = lastMsg.getText();
+                    if (rawText.trim().isEmpty() && msgTextCs != null && msgTextCs.length() > 0) {
+                        rawText = msgTextCs.toString();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        if (rawTitle.trim().isEmpty() || rawText.trim().isEmpty()) return;
+
+        if (convTitle.trim().isEmpty() && SaverlyNativeStore.cleanInvisible(rawTitle).startsWith("~")) {
+            CharSequence subCs = extras.getCharSequence(Notification.EXTRA_SUB_TEXT);
+            if (subCs != null) {
+                String sub = SaverlyNativeStore.normalizeConversationTitle(subCs.toString());
+                if (!sub.isEmpty() && !"whatsapp".equalsIgnoreCase(sub) && !"whatsapp business".equalsIgnoreCase(sub)) {
+                    convTitle = sub;
+                    isGroup = true;
+                }
+            }
+        }
 
         // Determine thread key for caching real profile photo
         String threadTitle = SaverlyNativeStore.normalizeConversationTitle(
@@ -128,30 +195,28 @@ public class SaverlyNotificationService extends NotificationListenerService {
                     store.isKeywordVibrationEnabled()
                 );
             }
-            SaverlyNativeStore.AutoReplyDecision decision = store.findAutoResponseDecision(
-                getApplicationContext(),
-                res.text,
-                res.sender,
-                res.conversationTitle != null ? res.conversationTitle : res.sender,
-                res.isGroup,
-                now
-            );
-            if (decision != null && decision.replyText != null && !decision.replyText.isEmpty()) {
-                if (sendReplyAction(notification, decision.replyText)) {
-                    store.recordAutoResponseSent(
-                        res.sender,
-                        res.conversationTitle != null ? res.conversationTitle : res.sender,
-                        res.isGroup,
-                        res.text,
-                        decision.replyText,
-                        decision.matchedKeyword,
-                        pkg
-                    );
-                }
-            }
         }
 
         SaverlyPlugin.emitNotificationUpdate();
+    }
+
+    private boolean isSamePerson(androidx.core.app.Person a, androidx.core.app.Person b) {
+        if (a == null || b == null) return false;
+        String keyA = a.getKey();
+        String keyB = b.getKey();
+        if (keyA != null && !keyA.isEmpty() && keyA.equals(keyB)) {
+            return true;
+        }
+        CharSequence nameA = a.getName();
+        CharSequence nameB = b.getName();
+        if (nameA != null && nameB != null) {
+            String cleanA = SaverlyNativeStore.cleanInvisible(nameA.toString());
+            String cleanB = SaverlyNativeStore.cleanInvisible(nameB.toString());
+            if (!cleanA.isEmpty() && cleanA.equalsIgnoreCase(cleanB)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private String resolveAndSaveAvatar(Notification notification, Bundle extras, String threadTitle) {
@@ -286,50 +351,6 @@ public class SaverlyNotificationService extends NotificationListenerService {
         drawable.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
         drawable.draw(canvas);
         return bitmap;
-    }
-
-    private boolean sendReplyAction(Notification notification, String replyText) {
-        if (notification.actions != null) {
-            for (Notification.Action action : notification.actions) {
-                if (action.getRemoteInputs() == null || action.getRemoteInputs().length == 0) {
-                    continue;
-                }
-                RemoteInput[] remoteInputs = action.getRemoteInputs();
-                Intent intent = new Intent();
-                Bundle bundle = new Bundle();
-                for (RemoteInput ri : remoteInputs) {
-                    bundle.putCharSequence(ri.getResultKey(), replyText);
-                }
-                RemoteInput.addResultsToIntent(remoteInputs, intent, bundle);
-                try {
-                    action.actionIntent.send(getApplicationContext(), 0, intent);
-                    return true;
-                } catch (PendingIntent.CanceledException ignored) {
-                }
-            }
-        }
-
-        // Fallback: WearableExtender reply action if standard notification actions did not carry RemoteInput
-        try {
-            NotificationCompat.WearableExtender extender = new NotificationCompat.WearableExtender(notification);
-            for (NotificationCompat.Action compatAction : extender.getActions()) {
-                androidx.core.app.RemoteInput[] inputs = compatAction.getRemoteInputs();
-                if (inputs == null || inputs.length == 0 || compatAction.getActionIntent() == null) {
-                    continue;
-                }
-                Intent intent = new Intent();
-                Bundle bundle = new Bundle();
-                for (androidx.core.app.RemoteInput ri : inputs) {
-                    bundle.putCharSequence(ri.getResultKey(), replyText);
-                }
-                androidx.core.app.RemoteInput.addResultsToIntent(inputs, intent, bundle);
-                compatAction.getActionIntent().send(getApplicationContext(), 0, intent);
-                return true;
-            }
-        } catch (Exception ignored) {
-        }
-
-        return false;
     }
 
     private void showAlertNotification(String title, String body, boolean vibrate) {

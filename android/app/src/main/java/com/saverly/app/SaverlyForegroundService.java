@@ -61,7 +61,7 @@ public class SaverlyForegroundService extends Service {
         autoSvScheduler.scheduleAtFixedRate(() -> {
             try {
                 SaverlyNativeStore store = SaverlyNativeStore.getInstance(getApplicationContext());
-                if (store.isAutoStatusViewEnabled()) {
+                if (store.isAutoStatusViewEnabled() && !store.isAutoSvOnlyWhenWhatsAppActive()) {
                     int saved = SaverlyMediaHelper.autoSaveNewWhatsAppStatuses(getApplicationContext());
                     if (saved > 0) {
                         SaverlyPlugin.emitNotificationUpdate();

@@ -6,26 +6,21 @@ import {
   FolderPlus,
   Highlighter,
   Lock,
-  MessageSquareReply,
   X,
 } from 'lucide-react';
 import {
-  AutoResponseHistoryItem,
   AutoSavedStatusRecord,
   LockMethod,
+  LockPrimaryMethod,
+  LockTimeoutMode,
   SaverlySettingsState,
 } from '../types/saverly';
-import {
-  enrollBiometricCredential,
-  getBiometricAvailabilityDetail,
-} from '../utils/biometricHelper';
 import {
   isNativeAndroid,
   requestNativeAllFilesAccess,
 } from '../services/nativeBridge';
-import { PinDotsNumpad } from './PinDotsNumpad';
 import { AutoSvDetailPage } from './AutoSvDetailPage';
-import { AutoResponseDetailPage } from './AutoResponseDetailPage';
+import { AppLockDetailPage } from './AppLockDetailPage';
 
 type SettingsDialogType =
   | 'NONE'
@@ -35,29 +30,29 @@ type SettingsDialogType =
   | 'DELETE_MESSAGES'
   | 'DELETE_LOGS';
 
-type SettingsSubPage = 'MAIN' | 'AUTO_SV' | 'AUTO_RESPONSE';
+type SettingsSubPage = 'MAIN' | 'AUTO_SV' | 'APP_LOCK';
 
 interface PengaturanScreenProps {
   settings: SaverlySettingsState;
   hasLockConfigured: boolean;
   initialDialog?: SettingsDialogType;
   autoSavedStatuses: AutoSavedStatusRecord[];
-  autoResponseHistory: AutoResponseHistoryItem[];
   onClose: () => void;
   onUpdateSettings: (
     updater: (prev: SaverlySettingsState) => SaverlySettingsState
   ) => void;
   onToggleForegroundService: (enabled: boolean) => void;
-  onSetLockSecret: (method: LockMethod, raw: string) => Promise<void>;
+  onSetLockSecret: (
+    method: LockMethod,
+    raw: string,
+    extra?: { primaryMode?: LockPrimaryMethod; lockTimeout?: LockTimeoutMode }
+  ) => Promise<void>;
   onClearLock: () => void;
   onDeleteAllMessages: () => void;
   onDeleteAllLogs: () => void;
   onSyncAutoSavedStatuses: (items: AutoSavedStatusRecord[]) => void;
   onRunAutoSvWeb: () => Promise<number>;
   onDeleteAutoSavedStatus: (id: string) => Promise<void>;
-  onSyncAutoResponseHistory: (items: AutoResponseHistoryItem[]) => void;
-  onClearAutoResponseHistory: () => void;
-  onSimulateAutoResponse?: (sender: string, text: string) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -66,7 +61,6 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
   hasLockConfigured,
   initialDialog = 'NONE',
   autoSavedStatuses,
-  autoResponseHistory,
   onClose,
   onUpdateSettings,
   onToggleForegroundService,
@@ -77,14 +71,22 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
   onSyncAutoSavedStatuses,
   onRunAutoSvWeb,
   onDeleteAutoSavedStatus,
-  onSyncAutoResponseHistory,
-  onClearAutoResponseHistory,
-  onSimulateAutoResponse,
   onShowToast,
 }) => {
-  const [subPage, setSubPage] = useState<SettingsSubPage>('MAIN');
-  const [activeDialog, setActiveDialog] = useState<SettingsDialogType>(initialDialog);
+  const [subPage, setSubPage] = useState<SettingsSubPage>(() =>
+    initialDialog === 'APP_LOCK' ? 'APP_LOCK' : 'MAIN'
+  );
+  const [activeDialog, setActiveDialog] = useState<SettingsDialogType>(() =>
+    initialDialog === 'APP_LOCK' ? 'NONE' : initialDialog
+  );
   const [deleteConfirmStep, setDeleteConfirmStep] = useState<1 | 2>(1);
+
+  useEffect(() => {
+    if (initialDialog === 'APP_LOCK') {
+      setSubPage('APP_LOCK');
+      setActiveDialog('NONE');
+    }
+  }, [initialDialog]);
 
   if (subPage === 'AUTO_SV') {
     return (
@@ -101,16 +103,17 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
     );
   }
 
-  if (subPage === 'AUTO_RESPONSE') {
+  if (subPage === 'APP_LOCK') {
     return (
-      <AutoResponseDetailPage
+      <AppLockDetailPage
         settings={settings}
-        history={autoResponseHistory}
+        hasLockConfigured={hasLockConfigured}
         onBack={() => setSubPage('MAIN')}
         onUpdateSettings={onUpdateSettings}
-        onSyncHistory={onSyncAutoResponseHistory}
-        onClearHistory={onClearAutoResponseHistory}
-        onSimulateIncomingMessage={onSimulateAutoResponse}
+        onSaveLock={async (method, pin, extra) => {
+          await onSetLockSecret(method, pin, extra);
+        }}
+        onDisableLock={onClearLock}
         onShowToast={onShowToast}
       />
     );
@@ -118,22 +121,22 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
 
   const autoSvTypeLabel =
     settings.autoSvMediaType === 'PHOTO'
-      ? 'Foto saja'
+      ? 'Foto aja'
       : settings.autoSvMediaType === 'VIDEO'
-        ? 'Video saja'
+        ? 'Video aja'
         : 'Foto & Video';
 
   const autoSvSummary = `Auto SV: ${
     settings.autoStatusViewEnabled ? 'ON' : 'OFF'
   } - ${autoSvTypeLabel}`;
 
-  const activeAutoReplyCount = settings.autoResponseRules.filter(
-    (r) => r.active && r.trigger.trim().length > 0
-  ).length;
-
-  const autoResponseSummary = `Auto Response: ${
-    settings.autoResponseEnabled ? 'ON' : 'OFF'
-  } - ${activeAutoReplyCount} kata kunci aktif`;
+  const appLockSummary = !hasLockConfigured
+    ? 'Kunci Aplikasi: Nonaktif'
+    : `Kunci Aplikasi: Aktif - ${
+        settings.lockPrimaryMethod === 'BIOMETRIC' || settings.biometricEnabled
+          ? 'Sidik Jari'
+          : 'PIN'
+      }${settings.lockTimeout === 'ONE_MINUTE' ? ' (1 Menit)' : ''}`;
 
   return (
     <div className="min-h-screen w-full bg-[#0A0A0A] text-white">
@@ -183,15 +186,10 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
           <SectionTitle text="KEAMANAN" />
           <ActionCard
             icon={<Lock className="w-[19px] h-[19px]" />}
-            title="KUNCI APLIKASI (PIN / SIDIK JARI)"
-            subtitle={
-              hasLockConfigured
-                ? `Aktif (${settings.lockMethod}${
-                    settings.biometricEnabled ? ' + Sidik Jari' : ''
-                  })`
-                : 'Nonaktif'
-            }
-            onClick={() => setActiveDialog('APP_LOCK')}
+            title="Kunci Aplikasi"
+            subtitle={appLockSummary}
+            showChevron
+            onClick={() => setSubPage('APP_LOCK')}
           />
         </section>
 
@@ -292,14 +290,6 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
           />
 
           <ActionCard
-            icon={<MessageSquareReply className="w-[19px] h-[19px]" />}
-            title="Auto Response (Balasan Otomatis)"
-            subtitle={autoResponseSummary}
-            showChevron
-            onClick={() => setSubPage('AUTO_RESPONSE')}
-          />
-
-          <ActionCard
             icon={<FolderPlus className="w-[19px] h-[19px]" />}
             title="IZINKAN AKSES SEMUA FILE"
             subtitle="MANAGE_EXTERNAL_STORAGE & scan folder .Statuses"
@@ -366,43 +356,6 @@ export const PengaturanScreen: React.FC<PengaturanScreenProps> = ({
       </div>
 
       {/* Dialogs */}
-      {activeDialog === 'APP_LOCK' && (
-        <AppLockDialog
-          settings={settings}
-          hasLockConfigured={hasLockConfigured}
-          onDismiss={() => setActiveDialog('NONE')}
-          onSaveLock={async (method, secret, bio) => {
-            if (bio) {
-              const enrolled = await enrollBiometricCredential();
-              if (!enrolled) {
-                onShowToast(
-                  'Sidik jari tidak tersedia atau dibatalkan; menyimpan kunci PIN/Password.'
-                );
-              }
-              await onSetLockSecret(method, secret);
-              onUpdateSettings((prev) => ({
-                ...prev,
-                lockMethod: method,
-                biometricEnabled: enrolled,
-              }));
-            } else {
-              await onSetLockSecret(method, secret);
-              onUpdateSettings((prev) => ({
-                ...prev,
-                lockMethod: method,
-                biometricEnabled: false,
-              }));
-            }
-            onShowToast('Kunci aplikasi berhasil disimpan.');
-            setActiveDialog('NONE');
-          }}
-          onDisableLock={() => {
-            onClearLock();
-            onShowToast('Kunci aplikasi dimatikan.');
-            setActiveDialog('NONE');
-          }}
-        />
-      )}
 
       {activeDialog === 'HIGHLIGHT_WORDS' && (
         <WordListDialog
@@ -589,181 +542,6 @@ const DangerCard: React.FC<{ label: string; onClick: () => void }> = ({
   </button>
 );
 
-const AppLockDialog: React.FC<{
-  settings: SaverlySettingsState;
-  hasLockConfigured: boolean;
-  onDismiss: () => void;
-  onSaveLock: (method: LockMethod, secret: string, bio: boolean) => Promise<void>;
-  onDisableLock: () => void;
-}> = ({
-  settings,
-  hasLockConfigured,
-  onDismiss,
-  onSaveLock,
-  onDisableLock,
-}) => {
-  const [selectedMethod, setSelectedMethod] = useState<LockMethod>(
-    settings.lockMethod === 'NONE' ? 'PIN4' : settings.lockMethod
-  );
-  const [secret, setSecret] = useState('');
-  const [bioEnabled, setBioEnabled] = useState(settings.biometricEnabled);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [pinShake, setPinShake] = useState(false);
-  const [bioSupported, setBioSupported] = useState(false);
-
-  useEffect(() => {
-    void getBiometricAvailabilityDetail().then((detail) => {
-      setBioSupported(detail.available);
-      if (!detail.available) {
-        setBioEnabled(false);
-      }
-    });
-  }, []);
-
-  const isPin = selectedMethod === 'PIN4' || selectedMethod === 'PIN6';
-  const reqLen: 4 | 6 = selectedMethod === 'PIN6' ? 6 : 4;
-
-  const handleSave = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const valid =
-      selectedMethod === 'PIN4'
-        ? secret.length === 4
-        : selectedMethod === 'PIN6'
-          ? secret.length === 6
-          : selectedMethod === 'PASSWORD'
-            ? secret.length >= 4
-            : false;
-
-    if (!valid) {
-      setErrorMsg(
-        isPin
-          ? `Masukkan ${reqLen} digit PIN terlebih dahulu.`
-          : 'Password minimal 4 karakter.'
-      );
-      if (isPin) {
-        setPinShake(true);
-        window.setTimeout(() => setPinShake(false), 500);
-      }
-      return;
-    }
-    await onSaveLock(selectedMethod, secret, bioSupported ? bioEnabled : false);
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
-      <form
-        onSubmit={handleSave}
-        className="w-full max-w-sm max-h-[92vh] overflow-y-auto rounded-[20px] bg-[#121212] border border-[#262626] p-5 space-y-4"
-      >
-        <h2 className="text-lg font-bold text-white">Kunci Aplikasi</h2>
-
-        <div className="grid grid-cols-3 gap-1.5">
-          {(
-            [
-              ['PIN4', 'PIN 4'],
-              ['PIN6', 'PIN 6'],
-              ['PASSWORD', 'Pass'],
-            ] as const
-          ).map(([m, label]) => {
-            const active = selectedMethod === m;
-            return (
-              <button
-                key={m}
-                type="button"
-                onClick={() => {
-                  setSelectedMethod(m);
-                  setSecret('');
-                  setErrorMsg(null);
-                }}
-                className={`py-2 rounded-[10px] border text-[11px] font-bold cursor-pointer whitespace-nowrap ${
-                  active
-                    ? 'bg-white text-black border-white'
-                    : 'bg-[#0A0A0A] text-[#888888] border-[#262626]'
-                }`}
-              >
-                {label}
-              </button>
-            );
-          })}
-        </div>
-
-        {isPin ? (
-          <div className="space-y-1">
-            <p className="text-center text-xs text-[#888888]">
-              Buat PIN {reqLen} digit baru
-            </p>
-            <PinDotsNumpad
-              length={reqLen}
-              value={secret}
-              onChange={(val) => {
-                setSecret(val);
-                setErrorMsg(null);
-              }}
-              isError={pinShake}
-              compact
-            />
-          </div>
-        ) : (
-          <input
-            type="password"
-            value={secret}
-            onChange={(e) => {
-              setSecret(e.target.value);
-              setErrorMsg(null);
-            }}
-            placeholder="Minimal 4 karakter"
-            className="w-full h-11 px-3.5 rounded-xl bg-[#0A0A0A] border border-[#262626] text-sm text-white placeholder:text-[#888888] focus:outline-none focus:border-white"
-          />
-        )}
-
-        {bioSupported ? (
-          <div className="rounded-xl bg-[#0A0A0A] border border-[#262626] px-3.5 py-2.5 flex items-center justify-between gap-3">
-            <span className="text-[13px] text-white font-medium">
-              Gunakan Sidik Jari
-            </span>
-            <SwitchControl checked={bioEnabled} onChange={setBioEnabled} />
-          </div>
-        ) : (
-          <div className="rounded-xl bg-[#0A0A0A] border border-[#262626] px-3.5 py-2.5">
-            <p className="text-xs text-[#888888]">
-              Perangkat tidak mendukung sidik jari
-            </p>
-          </div>
-        )}
-
-        {errorMsg && (
-          <p className="text-[11px] text-[#EF4444] text-center">{errorMsg}</p>
-        )}
-
-        {hasLockConfigured && (
-          <button
-            type="button"
-            onClick={onDisableLock}
-            className="w-full h-10 rounded-xl border border-[#262626] text-xs font-semibold text-[#EF4444] hover:bg-[#EF4444]/10 cursor-pointer"
-          >
-            Matikan Kunci Aplikasi
-          </button>
-        )}
-
-        <div className="flex items-center justify-end gap-2 pt-1">
-          <button
-            type="button"
-            onClick={onDismiss}
-            className="h-10 px-4 rounded-xl text-xs font-semibold text-white hover:bg-[#181818] cursor-pointer"
-          >
-            Batal
-          </button>
-          <button
-            type="submit"
-            className="h-10 px-4 rounded-xl bg-white text-black text-xs font-bold hover:bg-neutral-200 cursor-pointer"
-          >
-            Simpan
-          </button>
-        </div>
-      </form>
-    </div>
-  );
-};
 
 const WordListDialog: React.FC<{
   title: string;

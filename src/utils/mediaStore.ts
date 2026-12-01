@@ -253,47 +253,84 @@ export async function ingestSelectedFiles(
   return loadAllMediaItems();
 }
 
-export async function saveCreatedSticker(
-  name: string,
-  dataUrl: string,
-  mimeType: string
-): Promise<LocalMediaItem[]> {
-  const now = Date.now();
-  const base64Part = dataUrl.split(',')[1] || '';
-  const sizeBytes = Math.round((base64Part.length * 3) / 4);
-  const stickerItem: LocalMediaItem = {
-    id: `sticker_${now}_${Math.floor(Math.random() * 1000)}`,
-    name,
-    dataUrl,
-    mimeType,
-    isVideo: false,
-    isStatus: false,
-    category: 'STICKER',
-    sizeBytes,
-    lastModifiedMs: now,
-  };
-  await saveMediaItemsToDb([stickerItem]);
-  return loadAllMediaItems();
+function resolveDefaultSubFolder(item: LocalMediaItem, explicitSubFolder?: string): string {
+  if (explicitSubFolder && explicitSubFolder.trim().length > 0) {
+    return explicitSubFolder.trim();
+  }
+  const lowerName = (item.name || '').toLowerCase();
+  const lowerPath = (item.filePath || '').toLowerCase();
+  if (
+    item.category === 'STICKER' ||
+    lowerName.endsWith('.webp') ||
+    lowerPath.includes('sticker')
+  ) {
+    return 'SAVERLY/Stickers';
+  }
+  if (item.isVideo || item.category === 'VIDEO' || /\.(mp4|mkv|3gp|webm)$/i.test(lowerName)) {
+    return 'SAVERLY/Video';
+  }
+  return 'SAVERLY/Foto';
 }
 
-export async function downloadMediaItem(item: LocalMediaItem): Promise<string> {
+export async function saveMediaItemResult(
+  item: LocalMediaItem,
+  subFolder?: string
+): Promise<{ ok: boolean; message: string }> {
+  const targetSubFolder = resolveDefaultSubFolder(item, subFolder);
+
   try {
-    const nativeMsg = await saveNativeMediaToSaverly(item);
+    const nativeMsg = await saveNativeMediaToSaverly(item, targetSubFolder);
     if (nativeMsg) {
-      return nativeMsg;
+      return { ok: true, message: 'Berhasil disimpan' };
     }
-  } catch {
-    return 'Gagal menyimpan ke folder Saverly.';
+  } catch (err) {
+    const reason =
+      err instanceof Error && err.message
+        ? err.message
+        : item.isVideo
+          ? 'Gagal menyimpan video ke folder SAVERLY/Video'
+          : 'Gagal menyimpan file ke folder SAVERLY';
+    return {
+      ok: false,
+      message: reason,
+    };
   }
 
-  const targetName = `SAVERLY_${Date.now()}_${item.name}`;
-  const a = document.createElement('a');
-  a.href = item.dataUrl;
-  a.download = targetName;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  return `Tersimpan sebagai ${targetName}`;
+  if (!item.dataUrl || item.dataUrl.trim().length === 0) {
+    return {
+      ok: false,
+      message: 'File belum ditemukan, buka WhatsApp dulu agar file ter-download',
+    };
+  }
+
+  try {
+    const targetName = item.name.startsWith('SAVERLY_')
+      ? item.name
+      : `SAVERLY_${Date.now()}_${item.name}`;
+    const a = document.createElement('a');
+    a.href = item.dataUrl;
+    a.download = targetName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    return {
+      ok: true,
+      message: 'Berhasil disimpan',
+    };
+  } catch {
+    return {
+      ok: false,
+      message: 'Gagal mengunduh file media. Periksa izin penyimpanan.',
+    };
+  }
+}
+
+export async function downloadMediaItem(
+  item: LocalMediaItem,
+  subFolder?: string
+): Promise<string> {
+  const res = await saveMediaItemResult(item, subFolder);
+  return res.message;
 }
 
 export async function shareMediaItem(item: LocalMediaItem): Promise<{ ok: boolean; message: string }> {

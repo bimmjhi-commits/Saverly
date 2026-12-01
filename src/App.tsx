@@ -8,25 +8,24 @@ import {
 } from 'lucide-react';
 import {
   ActivityLogEntity,
-  AutoResponseHistoryItem,
   AutoSavedStatusRecord,
   LocalMediaItem,
   LockMethod,
+  LockPrimaryMethod,
+  LockTimeoutMode,
   MainTab,
   SavedMessageEntity,
   SaverlySettingsState,
   SourcePackage,
 } from './types/saverly';
 import {
-  DEFAULT_SETTINGS,
   clearAppLock,
-  clearAutoResponseCooldownsAndHistory,
-  clearAutoSavedStatusesStorage,
+  getLastBackgroundAtMs,
   hasLockConfigured,
-  loadAutoResponseHistory,
   loadAutoSavedStatuses,
   loadSettings,
   persistAutoSavedStatuses,
+  saveLastBackgroundAtMs,
   saveSettings,
   setAppLockSecret,
   verifyAppLockSecret,
@@ -40,23 +39,23 @@ import {
 } from './data/saverlyDatabase';
 import {
   NotificationPayloadInput,
+  isAllowedWhatsAppPackage,
+  isOwnAccountSender,
+  normalizeConversationKey,
   parseWhatsAppChatExport,
   processNotificationEvent,
   triggerWebNotification,
 } from './services/notificationProcessor';
 import {
-  clearAllLocalMedia,
   ingestSelectedFiles,
   loadAllMediaItems,
-  saveCreatedSticker,
 } from './utils/mediaStore';
 import {
+  attachNativeMessageMedia,
   clearNativeAllLogs,
   clearNativeAllMessages,
-  clearNativeAutoResponseHistory,
   clearNativeConversations,
   deleteNativeThread,
-  fetchNativeAutoResponseHistory,
   fetchNativeAutoSavedStatuses,
   fetchNativeMessages,
   getNativePermissionsStatus,
@@ -64,16 +63,17 @@ import {
   openNativeNotificationSettings,
   requestNativeAllFilesAccess,
   requestNativePostNotifications,
-  saveNativeSticker,
+  requestNativeReadMediaPermissions,
   scanNativeMediaAndStatuses,
   setNativeForegroundService,
+  setNativeSecureFlag,
   subscribeNativeNotifications,
   syncNativeSettings,
 } from './services/nativeBridge';
 import { LockScreen } from './components/LockScreen';
 import { BerandaScreen } from './components/BerandaScreen';
 import { StatusScreen } from './components/StatusScreen';
-import { PesanScreen, normalizeThreadTitle } from './components/PesanScreen';
+import { PesanScreen } from './components/PesanScreen';
 import { MediaGalleryScreen } from './components/MediaGalleryScreen';
 import { PengaturanScreen } from './components/PengaturanScreen';
 import { CaptureMessageModal } from './components/CaptureMessageModal';
@@ -95,41 +95,23 @@ const NAV_TABS: {
   { id: 'MEDIA', label: 'Media', Icon: Folder },
 ];
 
-async function compressDataUrlForAutoSv(dataUrl: string): Promise<{
-  dataUrl: string;
-  sizeBytes: number;
-}> {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.onload = () => {
-      try {
-        const maxEdge = 1280;
-        let w = img.naturalWidth || 720;
-        let h = img.naturalHeight || 720;
-        if (w > maxEdge || h > maxEdge) {
-          const ratio = Math.min(maxEdge / w, maxEdge / h);
-          w = Math.max(1, Math.round(w * ratio));
-          h = Math.max(1, Math.round(h * ratio));
-        }
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve({ dataUrl, sizeBytes: dataUrl.length });
-          return;
-        }
-        ctx.drawImage(img, 0, 0, w, h);
-        const compressed = canvas.toDataURL('image/jpeg', 0.72);
-        const approxBytes = Math.round((compressed.length * 3) / 4);
-        resolve({ dataUrl: compressed, sizeBytes: approxBytes });
-      } catch {
-        resolve({ dataUrl, sizeBytes: dataUrl.length });
-      }
-    };
-    img.onerror = () => resolve({ dataUrl, sizeBytes: dataUrl.length });
-    img.src = dataUrl;
-  });
+function formatAutoSvCleanFileName(
+  itemName: string,
+  creatorName: string,
+  timestampMs: number
+): string {
+  const d = new Date(timestampMs);
+  const yyyy = d.getFullYear();
+  const mm = String(d.getMonth() + 1).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const hh = String(d.getHours()).padStart(2, '0');
+  const min = String(d.getMinutes()).padStart(2, '0');
+  const safeCreator = creatorName
+    .replace(/[^a-zA-Z0-9_-]+/g, '')
+    .slice(0, 24) || 'WhatsApp';
+  const dotIdx = itemName.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? itemName.slice(dotIdx).toLowerCase() : '.jpg';
+  return `SAVERLY_${yyyy}-${mm}-${dd}_${safeCreator}_${hh}${min}${ext}`;
 }
 
 export function App() {
@@ -145,9 +127,6 @@ export function App() {
   const [autoSavedStatuses, setAutoSavedStatuses] = useState<
     AutoSavedStatusRecord[]
   >(() => loadAutoSavedStatuses());
-  const [autoResponseHistory, setAutoResponseHistory] = useState<
-    AutoResponseHistoryItem[]
-  >(() => loadAutoResponseHistory());
   const [mediaItems, setMediaItems] = useState<LocalMediaItem[]>([]);
 
   const [isLocked, setIsLocked] = useState<boolean>(() =>
@@ -199,20 +178,21 @@ export function App() {
     []
   );
 
-  const refreshMedia = useCallback(async () => {
+  const refreshMedia = useCallback(async (): Promise<number> => {
     if (!settings.mediaFolderAccess) {
       setMediaItems([]);
-      return;
+      return 0;
     }
     if (isNativeAndroid()) {
       const nativeItems = await scanNativeMediaAndStatuses();
       if (nativeItems) {
         setMediaItems(nativeItems);
-        return;
+        return nativeItems.length;
       }
     }
     const loaded = await loadAllMediaItems();
     setMediaItems(loaded);
+    return loaded.length;
   }, [settings.mediaFolderAccess]);
 
   const handleSyncAutoSavedStatuses = useCallback(
@@ -222,34 +202,28 @@ export function App() {
     []
   );
 
-  const handleSyncAutoResponseHistory = useCallback(
-    (items: AutoResponseHistoryItem[]) => {
-      setAutoResponseHistory(items);
-    },
-    []
-  );
-
   const syncFromNativeAndroid = useCallback(async () => {
     if (!isNativeAndroid()) return;
-    const [permStatus, nativeData, nativeAutoSaved, nativeAutoReplies] =
-      await Promise.all([
-        getNativePermissionsStatus(),
-        fetchNativeMessages(),
-        fetchNativeAutoSavedStatuses(),
-        fetchNativeAutoResponseHistory(),
-      ]);
+    const [permStatus, nativeData, nativeAutoSaved] = await Promise.all([
+      getNativePermissionsStatus(),
+      fetchNativeMessages(),
+      fetchNativeAutoSavedStatuses(),
+    ]);
     if (permStatus) {
+      const effectiveMediaPerm = Boolean(
+        permStatus.canReadMedia ?? permStatus.allFilesAccess
+      );
       updateSettings((prev) => {
         if (
           prev.listenerEnabled === permStatus.notificationListener &&
-          prev.mediaPermGranted === permStatus.allFilesAccess
+          prev.mediaPermGranted === effectiveMediaPerm
         ) {
           return prev;
         }
         return {
           ...prev,
           listenerEnabled: permStatus.notificationListener,
-          mediaPermGranted: permStatus.allFilesAccess,
+          mediaPermGranted: effectiveMediaPerm,
         };
       });
       setBrowserNotifPermission(
@@ -262,9 +236,6 @@ export function App() {
     }
     if (nativeAutoSaved) {
       setAutoSavedStatuses(persistAutoSavedStatuses(nativeAutoSaved));
-    }
-    if (nativeAutoReplies) {
-      setAutoResponseHistory(nativeAutoReplies);
     }
     await refreshMedia();
   }, [refreshMedia, updateSettings]);
@@ -281,6 +252,7 @@ export function App() {
     if (!isNativeAndroid()) return;
     void syncFromNativeAndroid();
 
+    const timers: number[] = [];
     const handleResume = () => {
       void syncFromNativeAndroid();
     };
@@ -289,16 +261,34 @@ export function App() {
 
     const listenerPromise = subscribeNativeNotifications(() => {
       void syncFromNativeAndroid();
+      // Re-scan WhatsApp media shortly after notification arrives so newly downloaded files appear automatically
+      timers.push(window.setTimeout(() => void refreshMedia(), 1500));
+      timers.push(window.setTimeout(() => void refreshMedia(), 4000));
     });
 
     return () => {
       window.removeEventListener('focus', handleResume);
       document.removeEventListener('visibilitychange', handleResume);
+      for (const id of timers) {
+        window.clearTimeout(id);
+      }
       if (listenerPromise) {
         void listenerPromise.then((handle) => handle.remove());
       }
     };
-  }, [syncFromNativeAndroid]);
+  }, [syncFromNativeAndroid, refreshMedia]);
+
+  useEffect(() => {
+    if (activeTab === 'PESAN') {
+      if (isNativeAndroid()) {
+        void syncFromNativeAndroid();
+      } else {
+        void refreshMedia();
+      }
+    } else if (activeTab === 'MEDIA' || activeTab === 'STATUS') {
+      void refreshMedia();
+    }
+  }, [activeTab, refreshMedia, syncFromNativeAndroid]);
 
   // Auto-delete old messages when enabled
   useEffect(() => {
@@ -356,22 +346,47 @@ export function App() {
     }
   };
 
-  const handleSaveSticker = async (
-    name: string,
-    dataUrl: string,
-    mimeType: string
-  ) => {
+  const handleAttachMessageMedia = useCallback(
+    (
+      messageId: number,
+      mediaPath: string,
+      mediaUrl: string,
+      mediaType: 'PHOTO' | 'VIDEO' | 'STICKER'
+    ) => {
+      if (isNativeAndroid()) {
+        void attachNativeMessageMedia(messageId, mediaPath, mediaType);
+      }
+      setMessages((prev) => {
+        let changed = false;
+        const next = prev.map((m) => {
+          if (m.id !== messageId) return m;
+          if (
+            m.mediaPath === mediaPath &&
+            m.mediaUrl === mediaUrl &&
+            m.mediaType === mediaType
+          ) {
+            return m;
+          }
+          changed = true;
+          return { ...m, mediaPath, mediaUrl, mediaType };
+        });
+        return changed ? persistMessages(next) : prev;
+      });
+    },
+    []
+  );
+
+  const handleRequestChatMediaPermission = useCallback(async () => {
     if (isNativeAndroid()) {
-      await saveNativeSticker(name, dataUrl);
-      await refreshMedia();
+      const status = await requestNativeReadMediaPermissions();
+      if (!status?.canReadMedia) {
+        await requestNativeAllFilesAccess();
+      }
+      await syncFromNativeAndroid();
       return;
     }
-    const updated = await saveCreatedSticker(name, dataUrl, mimeType);
-    updateSettings((prev) => ({ ...prev, mediaPermGranted: true }));
-    if (settings.mediaFolderAccess) {
-      setMediaItems(updated);
-    }
-  };
+    mediaPickerRef.current?.click();
+  }, [syncFromNativeAndroid]);
 
   const handleSubmitNotification = (payload: NotificationPayloadInput) => {
     const result = processNotificationEvent(
@@ -388,14 +403,9 @@ export function App() {
     }
     setMessages(persistMessages(result.messages));
     setActivityLogs(persistActivityLogs(result.logs));
-    if (result.autoReplySent) {
-      setAutoResponseHistory((prev) => [result.autoReplySent!, ...prev].slice(0, 200));
-    }
     if (result.alert) {
       triggerWebNotification(result.alert.title, result.alert.body);
       showToast(`${result.alert.title}: ${result.alert.body}`);
-    } else if (result.autoReplySent) {
-      showToast(`Auto Response terkirim ke ${result.autoReplySent.recipient}.`);
     } else if (result.status === 'marked_deleted') {
       showToast('Pesan sebelumnya ditandai sebagai DIHAPUS.');
     } else {
@@ -431,16 +441,28 @@ export function App() {
     setShowCaptureModal(false);
   };
 
-  const savedCount = messages.length;
-  const deletedCount = useMemo(
-    () => messages.filter((m) => m.isDeleted).length,
+  const validWhatsAppMessages = useMemo(
+    () =>
+      messages.filter(
+        (m) =>
+          isAllowedWhatsAppPackage(m.packageName) &&
+          !isOwnAccountSender(m.sender)
+      ),
     [messages]
   );
 
+  const savedCount = validWhatsAppMessages.length;
+  const deletedCount = useMemo(
+    () => validWhatsAppMessages.filter((m) => m.isDeleted).length,
+    [validWhatsAppMessages]
+  );
+
   const filteredMessages = useMemo(() => {
-    if (settings.sourcePackage === 'all') return messages;
-    return messages.filter((m) => m.packageName === settings.sourcePackage);
-  }, [messages, settings.sourcePackage]);
+    if (settings.sourcePackage === 'all') return validWhatsAppMessages;
+    return validWhatsAppMessages.filter(
+      (m) => m.packageName === settings.sourcePackage
+    );
+  }, [validWhatsAppMessages, settings.sourcePackage]);
 
   const statusItems = useMemo(
     () => mediaItems.filter((item) => item.isStatus),
@@ -452,10 +474,25 @@ export function App() {
       return 0;
     }
     const existingSourceIds = new Set(autoSavedStatuses.map((s) => s.sourceId));
+    const existingFileNames = new Set(autoSavedStatuses.map((s) => s.fileName));
+    const excludedSet = new Set(
+      settings.autoSvExcludedNames.map((n) => n.trim().toLowerCase())
+    );
+
     const candidates = statusItems.filter((item) => {
+      if (item.sizeBytes <= 0) return false;
       if (existingSourceIds.has(item.id)) return false;
       if (settings.autoSvMediaType === 'PHOTO' && item.isVideo) return false;
       if (settings.autoSvMediaType === 'VIDEO' && !item.isVideo) return false;
+      const creatorName = (item.filePath || '').toLowerCase().includes('w4b')
+        ? 'Kontak WA Business'
+        : 'Kontak WhatsApp';
+      if (
+        settings.autoSvTargetMode === 'EXCEPT_HIDDEN' &&
+        excludedSet.has(creatorName.toLowerCase())
+      ) {
+        return false;
+      }
       return true;
     });
 
@@ -467,35 +504,34 @@ export function App() {
       activityLogs.reduce((max, item) => Math.max(max, item.id), 0) + 1;
 
     for (const item of candidates) {
-      let storedUrl = item.dataUrl;
-      let storedSize = item.sizeBytes;
-      if (!item.isVideo && settings.autoSvQuality === 'COMPRESSED' && item.dataUrl) {
-        const compressed = await compressDataUrlForAutoSv(item.dataUrl);
-        storedUrl = compressed.dataUrl;
-        storedSize = compressed.sizeBytes;
-      }
+      const creatorName = (item.filePath || '').toLowerCase().includes('w4b')
+        ? 'Kontak WA Business'
+        : 'Kontak WhatsApp';
+      const ts = item.lastModifiedMs || Date.now();
+      const cleanName = formatAutoSvCleanFileName(item.name, creatorName, ts);
+      if (existingFileNames.has(cleanName)) continue;
+      existingFileNames.add(cleanName);
+
       const now = Date.now();
       newRecords.push({
         id: `autosv_${item.id}_${now}`,
         sourceId: item.id,
-        fileName: item.name,
-        creatorName: 'Status WhatsApp',
+        fileName: cleanName,
+        creatorName,
         isVideo: item.isVideo,
         mimeType: item.mimeType,
-        savedPath:
-          settings.autoSvFolderMode === 'CUSTOM' && settings.autoSvCustomFolderLabel
-            ? `${settings.autoSvCustomFolderLabel}/${item.name}`
-            : `Saverly/AutoSV/${item.name}`,
-        dataUrl: storedUrl,
-        quality: settings.autoSvQuality,
-        sizeBytes: storedSize,
+        savedPath: `SAVERLY/AutoSV/${cleanName}`,
+        dataUrl: item.dataUrl,
+        thumbnailUrl: item.thumbnailUrl,
+        quality: 'ORIGINAL',
+        sizeBytes: item.sizeBytes,
         savedAtMs: now,
       });
       newLogs.push({
         id: nextLogId++,
         dateKey: formatDateKey(now),
         actionType: 'auto_status',
-        detail: `Auto SV menyimpan ${item.name}`,
+        detail: `Auto SV menyimpan ${cleanName}`,
         timestamp: now,
       });
     }
@@ -511,10 +547,9 @@ export function App() {
     activityLogs,
     autoSavedStatuses,
     settings.autoStatusViewEnabled,
-    settings.autoSvCustomFolderLabel,
-    settings.autoSvFolderMode,
+    settings.autoSvExcludedNames,
     settings.autoSvMediaType,
-    settings.autoSvQuality,
+    settings.autoSvTargetMode,
     statusItems,
   ]);
 
@@ -525,6 +560,36 @@ export function App() {
   }, [runAutoSvWebPass, settings.autoStatusViewEnabled, statusItems.length]);
 
   const lockConfigured = hasLockConfigured(settings);
+
+  // Enforce FLAG_SECURE whenever App Lock is active
+  useEffect(() => {
+    void setNativeSecureFlag(lockConfigured);
+  }, [lockConfigured]);
+
+  // Lock immediately or after 1 minute when app moves to background
+  useEffect(() => {
+    if (!lockConfigured) return;
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        saveLastBackgroundAtMs(Date.now());
+        if (settings.lockTimeout === 'IMMEDIATE') {
+          setIsLocked(true);
+        }
+      } else if (settings.lockTimeout === 'ONE_MINUTE') {
+        const bgAt = getLastBackgroundAtMs();
+        if (bgAt > 0 && Date.now() - bgAt >= 60_000) {
+          saveLastBackgroundAtMs(0);
+          setIsLocked(true);
+        }
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, [lockConfigured, settings.lockTimeout]);
 
   const handleUnlocked = () => {
     setShowLoading(true);
@@ -556,31 +621,17 @@ export function App() {
     );
   }
 
-  const handleWipeAllDataAndReset = async () => {
-    if (isNativeAndroid()) {
-      await Promise.all([
-        clearNativeAllMessages(),
-        clearNativeAllLogs(),
-        clearNativeAutoResponseHistory(),
-        syncNativeSettings(DEFAULT_SETTINGS),
-      ]);
-    }
+  const handleResetPinAfterDeviceVerify = async () => {
     clearAppLock();
-    clearAutoSavedStatusesStorage();
-    clearAutoResponseCooldownsAndHistory();
-    saveSettings(DEFAULT_SETTINGS);
-    setSettings(DEFAULT_SETTINGS);
-    setMessages(persistMessages([]));
-    setActivityLogs(persistActivityLogs([]));
-    setAutoSavedStatuses([]);
-    setAutoResponseHistory([]);
-    await clearAllLocalMedia();
-    setMediaItems([]);
+    const updated = loadSettings();
+    setSettings(updated);
+    if (isNativeAndroid()) {
+      await syncNativeSettings(updated);
+    }
     setIsLocked(false);
-    setActiveTab('BERANDA');
     setOpenAppLockOnSettings(true);
     setShowSettings(true);
-    showToast('Semua data SAVERLY dihapus. Silakan buat PIN baru.');
+    showToast('Verifikasi kunci layar berhasil. Silakan buat PIN baru.');
   };
 
   if (isLocked && lockConfigured) {
@@ -589,7 +640,7 @@ export function App() {
         settings={settings}
         onVerifySecret={verifyAppLockSecret}
         onUnlocked={handleUnlocked}
-        onWipeAllDataAndReset={handleWipeAllDataAndReset}
+        onResetPinAfterDeviceVerify={handleResetPinAfterDeviceVerify}
       />
     );
   }
@@ -628,7 +679,6 @@ export function App() {
           hasLockConfigured={lockConfigured}
           initialDialog={openAppLockOnSettings ? 'APP_LOCK' : 'NONE'}
           autoSavedStatuses={autoSavedStatuses}
-          autoResponseHistory={autoResponseHistory}
           onClose={() => {
             setOpenAppLockOnSettings(false);
             setShowSettings(false);
@@ -648,8 +698,13 @@ export function App() {
                 : 'Layanan latar belakang dihentikan.'
             );
           }}
-          onSetLockSecret={async (method: LockMethod, raw: string) => {
-            await setAppLockSecret(method, raw);
+          onSetLockSecret={async (
+            method: LockMethod,
+            raw: string,
+            extra?: { primaryMode?: LockPrimaryMethod; lockTimeout?: LockTimeoutMode }
+          ) => {
+            await setAppLockSecret(method, raw, extra);
+            setSettings(loadSettings());
           }}
           onClearLock={() => {
             clearAppLock();
@@ -673,23 +728,6 @@ export function App() {
             const next = autoSavedStatuses.filter((item) => item.id !== id);
             setAutoSavedStatuses(persistAutoSavedStatuses(next));
           }}
-          onSyncAutoResponseHistory={handleSyncAutoResponseHistory}
-          onClearAutoResponseHistory={() => {
-            clearAutoResponseCooldownsAndHistory();
-            setAutoResponseHistory([]);
-          }}
-          onSimulateAutoResponse={(sender, text) =>
-            handleSubmitNotification({
-              rawTitle: sender,
-              rawText: text,
-              packageName:
-                settings.sourcePackage === 'com.whatsapp.w4b'
-                  ? 'com.whatsapp.w4b'
-                  : 'com.whatsapp',
-              conversationTitle: sender,
-              isGroupExtra: false,
-            })
-          }
           onShowToast={showToast}
         />
         <ToastBanner text={toast} />
@@ -812,6 +850,15 @@ export function App() {
               mediaFolderEnabled={settings.mediaFolderAccess}
               onFilesSelected={handleFilesSelected}
               onRefresh={refreshMedia}
+              onExcludeAutoSvCreator={(creatorName) => {
+                updateSettings((prev) => ({
+                  ...prev,
+                  autoSvTargetMode: 'EXCEPT_HIDDEN',
+                  autoSvExcludedNames: Array.from(
+                    new Set([...prev.autoSvExcludedNames, creatorName])
+                  ),
+                }));
+              }}
               onShowToast={showToast}
             />
           )}
@@ -820,19 +867,22 @@ export function App() {
             <PesanScreen
               messages={filteredMessages}
               mediaItems={mediaItems}
+              mediaPermGranted={settings.mediaPermGranted}
               highlightedWords={settings.highlightedWords}
               onClearConversations={(titles) => {
                 if (isNativeAndroid()) {
                   void clearNativeConversations(titles);
                 }
-                const titleSet = new Set(titles.map((t) => normalizeThreadTitle(t)));
+                const keySet = new Set(
+                  titles.map((t) => normalizeConversationKey(t)).filter(Boolean)
+                );
                 setMessages((prev) =>
                   persistMessages(
                     prev.filter(
                       (m) =>
-                        !titleSet.has(
-                          normalizeThreadTitle(m.conversationTitle || m.sender)
-                        ) && !titleSet.has(normalizeThreadTitle(m.sender))
+                        !keySet.has(
+                          normalizeConversationKey(m.conversationTitle || m.sender)
+                        ) && !keySet.has(normalizeConversationKey(m.sender))
                     )
                   )
                 );
@@ -841,21 +891,20 @@ export function App() {
                 if (isNativeAndroid()) {
                   void deleteNativeThread(conversationTitle, isGroup);
                 }
-                const normTarget = normalizeThreadTitle(conversationTitle);
+                const normTarget = normalizeConversationKey(conversationTitle);
                 setMessages((prev) =>
                   persistMessages(
                     prev.filter((m) => {
-                      const normItem = normalizeThreadTitle(
+                      const normItem = normalizeConversationKey(
                         m.conversationTitle || m.sender
                       );
-                      return !(
-                        normItem === normTarget &&
-                        Boolean(m.isGroup) === Boolean(isGroup)
-                      );
+                      return normItem !== normTarget;
                     })
                   )
                 );
               }}
+              onAttachMessageMedia={handleAttachMessageMedia}
+              onRequestMediaPermission={() => void handleRequestChatMediaPermission()}
               onRefresh={refreshMedia}
               onShowToast={showToast}
             />
@@ -869,7 +918,6 @@ export function App() {
               mediaPermGranted={settings.mediaPermGranted}
               mediaFolderEnabled={settings.mediaFolderAccess}
               onFilesSelected={handleFilesSelected}
-              onSaveSticker={handleSaveSticker}
               onRefresh={refreshMedia}
               onShowToast={showToast}
             />

@@ -2,7 +2,7 @@ import React, { useEffect } from 'react';
 import { Delete, Fingerprint } from 'lucide-react';
 
 interface PinDotsNumpadProps {
-  length: 4 | 6;
+  length: 4 | 5 | 6;
   value: string;
   onChange: (next: string) => void;
   isError?: boolean;

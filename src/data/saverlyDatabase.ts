@@ -3,20 +3,41 @@ import { ActivityLogEntity, SavedMessageEntity } from '../types/saverly';
 const MESSAGES_KEY = 'saverly_saved_messages';
 const LOGS_KEY = 'saverly_activity_logs';
 
+function isValidWhatsAppMessage(m: SavedMessageEntity): boolean {
+  if (m.packageName !== 'com.whatsapp' && m.packageName !== 'com.whatsapp.w4b') {
+    return false;
+  }
+  const cleanSender = (m.sender || '')
+    .replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g, '')
+    .replace(/^~/, '')
+    .trim()
+    .toLowerCase();
+  if (
+    cleanSender === 'anda' ||
+    cleanSender === 'you' ||
+    cleanSender === 'me' ||
+    cleanSender === 'saya' ||
+    cleanSender === 'anda (auto response)'
+  ) {
+    return false;
+  }
+  return true;
+}
+
 export function loadMessages(): SavedMessageEntity[] {
   try {
     const raw = localStorage.getItem(MESSAGES_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw) as SavedMessageEntity[];
     if (!Array.isArray(parsed)) return [];
-    return sortMessages(parsed);
+    return sortMessages(parsed.filter(isValidWhatsAppMessage));
   } catch {
     return [];
   }
 }
 
 export function persistMessages(messages: SavedMessageEntity[]): SavedMessageEntity[] {
-  const sorted = sortMessages(messages);
+  const sorted = sortMessages(messages.filter(isValidWhatsAppMessage));
   try {
     localStorage.setItem(MESSAGES_KEY, JSON.stringify(sorted));
   } catch {

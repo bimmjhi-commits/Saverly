@@ -2,6 +2,7 @@ package com.saverly.app;
 
 import android.Manifest;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.Context;
 import android.content.Intent;
 import android.content.UriPermission;
@@ -11,12 +12,14 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.media.MediaMetadataRetriever;
 import android.media.MediaScannerConnection;
+import android.media.ThumbnailUtils;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.Settings;
-import android.util.Base64;
+import android.util.Size;
 
 import androidx.biometric.BiometricManager;
 import androidx.core.content.ContextCompat;
@@ -56,6 +59,40 @@ public class SaverlyMediaHelper {
             context,
             Manifest.permission.READ_EXTERNAL_STORAGE
         ) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static boolean hasReadMediaImagesPermission(Context context) {
+        if (hasAllFilesAccess(context)) return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_IMAGES
+            ) == PackageManager.PERMISSION_GRANTED;
+        }
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static boolean hasReadMediaVideoPermission(Context context) {
+        if (hasAllFilesAccess(context)) return true;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.READ_MEDIA_VIDEO
+            ) == PackageManager.PERMISSION_GRANTED;
+        }
+        return ContextCompat.checkSelfPermission(
+            context,
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        ) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static boolean hasAnyMediaAccess(Context context) {
+        return hasAllFilesAccess(context)
+            || hasReadMediaImagesPermission(context)
+            || hasReadMediaVideoPermission(context);
     }
 
     public static boolean hasPostNotificationsPermission(Context context) {
@@ -111,9 +148,7 @@ public class SaverlyMediaHelper {
             "Android/media/com.whatsapp/WhatsApp/Media/.Statuses",
             "WhatsApp/Media/.Statuses",
             "Android/media/com.whatsapp.w4b/WhatsApp Business/Media/.Statuses",
-            "WhatsApp Business/Media/.Statuses",
-            "Android/media/com.gbwhatsapp/GBWhatsApp/Media/.Statuses",
-            "GBWhatsApp/Media/.Statuses"
+            "WhatsApp Business/Media/.Statuses"
         };
 
         List<File> foundFiles = new ArrayList<>();
@@ -126,7 +161,7 @@ public class SaverlyMediaHelper {
         }
 
         Collections.sort(foundFiles, (a, b) -> Long.compare(b.lastModified(), a.lastModified()));
-        JSONArray arr = toJsonArray(foundFiles, true, null);
+        JSONArray arr = toJsonArray(context, foundFiles, true, null);
         for (File f : foundFiles) {
             seenNames.add(f.getName());
         }
@@ -200,6 +235,10 @@ public class SaverlyMediaHelper {
     }
 
     public static JSONArray scanAllWhatsAppMedia() {
+        return scanAllWhatsAppMedia(null);
+    }
+
+    public static JSONArray scanAllWhatsAppMedia(Context context) {
         File root = Environment.getExternalStorageDirectory();
         List<JSONObject> items = new ArrayList<>();
         Set<String> seenPaths = new HashSet<>();
@@ -208,51 +247,78 @@ public class SaverlyMediaHelper {
             "Android/media/com.whatsapp/WhatsApp/Media",
             "WhatsApp/Media",
             "Android/media/com.whatsapp.w4b/WhatsApp Business/Media",
-            "WhatsApp Business/Media",
-            "Android/media/com.gbwhatsapp/GBWhatsApp/Media",
-            "GBWhatsApp/Media"
+            "WhatsApp Business/Media"
         };
 
         for (String base : waBases) {
-            addCategoryFiles(new File(root, base + "/WhatsApp Images"), 2, "PHOTO", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Video"), 2, "VIDEO", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Stickers"), 2, "STICKER", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Animated Gifs"), 2, "GIF", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Audio"), 2, "AUDIO", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Voice Notes"), 3, "VOICE", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Documents"), 2, "DOC", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Profile Photos"), 2, "PROFILE", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Images"), 2, "PHOTO", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Video"), 2, "VIDEO", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Stickers"), 2, "STICKER", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/.Stickers"), 2, "STICKER", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Animated Gifs"), 2, "GIF", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Audio"), 2, "AUDIO", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Voice Notes"), 3, "VOICE", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Documents"), 2, "DOC", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Profile Photos"), 2, "PROFILE", items, seenPaths);
 
             // WhatsApp Business & GBWhatsApp folder naming variants
-            addCategoryFiles(new File(root, base + "/WhatsApp Business Images"), 2, "PHOTO", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Business Video"), 2, "VIDEO", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Business Stickers"), 2, "STICKER", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Business Animated Gifs"), 2, "GIF", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Business Audio"), 2, "AUDIO", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Business Voice Notes"), 3, "VOICE", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Business Documents"), 2, "DOC", items, seenPaths);
-            addCategoryFiles(new File(root, base + "/WhatsApp Business Profile Photos"), 2, "PROFILE", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Business Images"), 2, "PHOTO", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Business Video"), 2, "VIDEO", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Business Stickers"), 2, "STICKER", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Business Animated Gifs"), 2, "GIF", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Business Audio"), 2, "AUDIO", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Business Voice Notes"), 3, "VOICE", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Business Documents"), 2, "DOC", items, seenPaths);
+            addCategoryFiles(context, new File(root, base + "/WhatsApp Business Profile Photos"), 2, "PROFILE", items, seenPaths);
         }
 
-        // Also include saved Saverly Stickers
+        // Also query Android MediaStore API for Scoped Storage (Android 11+)
+        if (context != null) {
+            if (hasReadMediaImagesPermission(context)) {
+                queryMediaStoreWhatsApp(context, MediaStore.Images.Media.EXTERNAL_CONTENT_URI, false, items, seenPaths);
+            }
+            if (hasReadMediaVideoPermission(context)) {
+                queryMediaStoreWhatsApp(context, MediaStore.Video.Media.EXTERNAL_CONTENT_URI, true, items, seenPaths);
+            }
+        }
+
+        // Also include saved Saverly Stickers before general Saverly photos
         File saverlyStickers = new File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
             "Saverly/Stickers"
         );
-        addCategoryFiles(saverlyStickers, 1, "STICKER", items, seenPaths);
+        addCategoryFiles(context, saverlyStickers, 1, "STICKER", items, seenPaths);
 
-        // Include saved Saverly Photos & Videos
+        File saverlyStickersUpper = new File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            "SAVERLY/Stickers"
+        );
+        addCategoryFiles(context, saverlyStickersUpper, 1, "STICKER", items, seenPaths);
+
+        // Include saved Saverly Photos & Chat Photos & Videos
         File saverlyPics = new File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
             "Saverly"
         );
-        addCategoryFiles(saverlyPics, 1, "PHOTO", items, seenPaths);
+        addCategoryFiles(context, saverlyPics, 2, "PHOTO", items, seenPaths);
+
+        File saverlyPicsUpper = new File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES),
+            "SAVERLY"
+        );
+        addCategoryFiles(context, saverlyPicsUpper, 2, "PHOTO", items, seenPaths);
 
         File saverlyMovies = new File(
             Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
             "Saverly"
         );
-        addCategoryFiles(saverlyMovies, 1, "VIDEO", items, seenPaths);
+        addCategoryFiles(context, saverlyMovies, 2, "VIDEO", items, seenPaths);
+
+        File saverlyMoviesUpper = new File(
+            Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+            "SAVERLY"
+        );
+        addCategoryFiles(context, saverlyMoviesUpper, 2, "VIDEO", items, seenPaths);
 
         Collections.sort(items, (a, b) -> Long.compare(
             b.optLong("lastModifiedMs", 0L),
@@ -266,7 +332,135 @@ public class SaverlyMediaHelper {
         return arr;
     }
 
+    private static void queryMediaStoreWhatsApp(
+        Context context,
+        Uri collectionUri,
+        boolean isVideoQuery,
+        List<JSONObject> out,
+        Set<String> seenPaths
+    ) {
+        Cursor cursor = null;
+        try {
+            ContentResolver cr = context.getContentResolver();
+            List<String> proj = new ArrayList<>();
+            proj.add(MediaStore.MediaColumns._ID);
+            proj.add(MediaStore.MediaColumns.DISPLAY_NAME);
+            proj.add(MediaStore.MediaColumns.MIME_TYPE);
+            proj.add(MediaStore.MediaColumns.SIZE);
+            proj.add(MediaStore.MediaColumns.DATE_ADDED);
+            proj.add(MediaStore.MediaColumns.DATE_MODIFIED);
+            proj.add(MediaStore.MediaColumns.DATA);
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                proj.add(MediaStore.MediaColumns.RELATIVE_PATH);
+            }
+            if (isVideoQuery) {
+                proj.add(MediaStore.Video.VideoColumns.DURATION);
+            }
+
+            cursor = cr.query(
+                collectionUri,
+                proj.toArray(new String[0]),
+                null,
+                null,
+                MediaStore.MediaColumns.DATE_MODIFIED + " DESC"
+            );
+            if (cursor == null) return;
+
+            int idCol = cursor.getColumnIndex(MediaStore.MediaColumns._ID);
+            int nameCol = cursor.getColumnIndex(MediaStore.MediaColumns.DISPLAY_NAME);
+            int mimeCol = cursor.getColumnIndex(MediaStore.MediaColumns.MIME_TYPE);
+            int sizeCol = cursor.getColumnIndex(MediaStore.MediaColumns.SIZE);
+            int addedCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_ADDED);
+            int modCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATE_MODIFIED);
+            int dataCol = cursor.getColumnIndex(MediaStore.MediaColumns.DATA);
+            int relCol = Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                ? cursor.getColumnIndex(MediaStore.MediaColumns.RELATIVE_PATH)
+                : -1;
+            int durCol = isVideoQuery ? cursor.getColumnIndex(MediaStore.Video.VideoColumns.DURATION) : -1;
+
+            int scanned = 0;
+            while (cursor.moveToNext() && scanned < 600) {
+                long id = idCol >= 0 ? cursor.getLong(idCol) : -1L;
+                String name = nameCol >= 0 ? cursor.getString(nameCol) : null;
+                String mime = mimeCol >= 0 ? cursor.getString(mimeCol) : null;
+                long size = sizeCol >= 0 ? cursor.getLong(sizeCol) : 0L;
+                long dateAddedSec = addedCol >= 0 ? cursor.getLong(addedCol) : 0L;
+                long dateModSec = modCol >= 0 ? cursor.getLong(modCol) : 0L;
+                String dataPath = dataCol >= 0 ? cursor.getString(dataCol) : null;
+                String relPath = relCol >= 0 ? cursor.getString(relCol) : "";
+
+                if (name == null || name.startsWith(".") || ".nomedia".equalsIgnoreCase(name)) continue;
+                String combinedPath = ((relPath != null ? relPath : "") + " " + (dataPath != null ? dataPath : ""))
+                    .toLowerCase(Locale.ROOT);
+
+                boolean isWhatsAppOrSaverly =
+                    combinedPath.contains("whatsapp images")
+                        || combinedPath.contains("whatsapp business images")
+                        || combinedPath.contains("whatsapp video")
+                        || combinedPath.contains("whatsapp business video")
+                        || combinedPath.contains("whatsapp stickers")
+                        || combinedPath.contains("whatsapp business stickers")
+                        || combinedPath.contains(".stickers")
+                        || combinedPath.contains("/saverly")
+                        || combinedPath.startsWith("saverly");
+                if (!isWhatsAppOrSaverly) continue;
+                if (combinedPath.contains("/sent/") || combinedPath.endsWith("/sent")) continue;
+
+                scanned++;
+
+                File directFile = (dataPath != null && !dataPath.isEmpty()) ? new File(dataPath) : null;
+                boolean canReadDirect = directFile != null && directFile.exists() && directFile.canRead();
+                String dedupeKey = canReadDirect
+                    ? directFile.getAbsolutePath()
+                    : ("ms_" + id + "_" + name + "_" + size);
+                if (!seenPaths.add(dedupeKey)) continue;
+
+                Uri contentUri = ContentUris.withAppendedId(collectionUri, id);
+                String lower = name.toLowerCase(Locale.ROOT);
+                String lowerMime = mime != null ? mime.toLowerCase(Locale.ROOT) : "";
+                boolean isSticker = combinedPath.contains("sticker") || lower.endsWith(".webp") || lowerMime.contains("webp");
+                String category = isVideoQuery ? "VIDEO" : (isSticker ? "STICKER" : "PHOTO");
+                long tsMs = canReadDirect
+                    ? directFile.lastModified()
+                    : Math.max(dateModSec * 1000L, dateAddedSec * 1000L);
+                if (tsMs <= 0L) tsMs = System.currentTimeMillis();
+
+                String filePathStr = canReadDirect ? directFile.getAbsolutePath() : contentUri.toString();
+                JSONObject obj = new JSONObject();
+                obj.put("id", "ms_" + id + "_" + tsMs);
+                obj.put("name", name);
+                obj.put("filePath", filePathStr);
+                obj.put("fileUri", canReadDirect ? Uri.fromFile(directFile).toString() : contentUri.toString());
+                obj.put("mimeType", mime != null && !mime.isEmpty() ? mime : resolveMimeType(lower, category));
+                obj.put("isVideo", isVideoQuery);
+                obj.put("isStatus", false);
+                obj.put("category", category);
+                obj.put("sizeBytes", canReadDirect ? directFile.length() : size);
+                obj.put("lastModifiedMs", tsMs);
+                if (isVideoQuery && durCol >= 0) {
+                    long durMs = cursor.getLong(durCol);
+                    if (durMs > 0) {
+                        obj.put("durationSec", durMs / 1000.0);
+                    }
+                }
+                if (isVideoQuery) {
+                    String cachedThumb = findCachedVideoThumbnailUri(context, filePathStr);
+                    if (cachedThumb != null) {
+                        obj.put("thumbnailUri", cachedThumb);
+                    }
+                }
+                out.add(obj);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (cursor != null) {
+                cursor.close();
+            }
+        }
+    }
+
     private static void addCategoryFiles(
+        Context context,
         File dir,
         int maxDepth,
         String forcedCategory,
@@ -276,7 +470,7 @@ public class SaverlyMediaHelper {
         List<File> files = new ArrayList<>();
         collectFiles(dir, maxDepth, files, seenPaths, false, forcedCategory);
         for (File f : files) {
-            JSONObject obj = buildFileJson(f, false, forcedCategory);
+            JSONObject obj = buildFileJson(context, f, false, forcedCategory);
             if (obj != null) {
                 out.add(obj);
             }
@@ -297,7 +491,12 @@ public class SaverlyMediaHelper {
 
         for (File child : children) {
             if (child.isDirectory()) {
-                if ("Sent".equalsIgnoreCase(child.getName()) || "Private".equalsIgnoreCase(child.getName())) {
+                String dirName = child.getName();
+                if ("Sent".equalsIgnoreCase(dirName)) {
+                    continue;
+                }
+                if ("PHOTO".equals(forcedCategory)
+                    && ("Stickers".equalsIgnoreCase(dirName) || ".Stickers".equalsIgnoreCase(dirName))) {
                     continue;
                 }
                 if (depthRemaining > 0) {
@@ -358,10 +557,10 @@ public class SaverlyMediaHelper {
         }
     }
 
-    private static JSONArray toJsonArray(List<File> files, boolean isStatus, String forcedCategory) {
+    private static JSONArray toJsonArray(Context context, List<File> files, boolean isStatus, String forcedCategory) {
         JSONArray arr = new JSONArray();
         for (File f : files) {
-            JSONObject obj = buildFileJson(f, isStatus, forcedCategory);
+            JSONObject obj = buildFileJson(context, f, isStatus, forcedCategory);
             if (obj != null) {
                 arr.put(obj);
             }
@@ -369,14 +568,25 @@ public class SaverlyMediaHelper {
         return arr;
     }
 
-    private static JSONObject buildFileJson(File file, boolean isStatus, String forcedCategory) {
+    private static JSONObject buildFileJson(Context context, File file, boolean isStatus, String forcedCategory) {
         try {
             String name = file.getName();
             String lower = name.toLowerCase(Locale.ROOT);
+            String absLower = file.getAbsolutePath().toLowerCase(Locale.ROOT);
             boolean isVideo = "VIDEO".equals(forcedCategory)
                 || (forcedCategory == null && (lower.endsWith(".mp4") || lower.endsWith(".3gp") || lower.endsWith(".mkv") || lower.endsWith(".webm")));
+            boolean isStickerFile = !isStatus && !isVideo && (
+                "STICKER".equals(forcedCategory)
+                    || lower.endsWith(".webp")
+                    || absLower.contains("whatsapp stickers")
+                    || absLower.contains("whatsapp business stickers")
+                    || absLower.contains(".stickers")
+                    || absLower.contains("/stickers/")
+            );
 
-            String category = forcedCategory != null ? forcedCategory : (isVideo ? "VIDEO" : "PHOTO");
+            String category = isStickerFile
+                ? "STICKER"
+                : (forcedCategory != null ? forcedCategory : (isVideo ? "VIDEO" : "PHOTO"));
             String mimeType = resolveMimeType(lower, category);
 
             JSONObject obj = new JSONObject();
@@ -396,8 +606,129 @@ public class SaverlyMediaHelper {
                 if (durSec > 0) {
                     obj.put("durationSec", durSec);
                 }
+                String cachedThumb = findCachedVideoThumbnailUri(context, file.getAbsolutePath());
+                if (cachedThumb != null) {
+                    obj.put("thumbnailUri", cachedThumb);
+                }
             }
             return obj;
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+
+    private static String normalizeLocalPath(String sourcePath) {
+        if (sourcePath == null) return "";
+        String normalizedPath = sourcePath.trim();
+        if (normalizedPath.startsWith("file://")) {
+            String p = Uri.parse(normalizedPath).getPath();
+            if (p != null && !p.isEmpty()) return p;
+        }
+        return normalizedPath;
+    }
+
+    private static File getVideoThumbCacheFile(Context context, String sourcePath) {
+        String normalized = normalizeLocalPath(sourcePath);
+        if (context == null || normalized.isEmpty()) return null;
+        File dir = new File(context.getCacheDir(), "video_thumbs");
+        if (!dir.exists()) {
+            //noinspection ResultOfMethodCallIgnored
+            dir.mkdirs();
+        }
+        String cleanKey = Integer.toHexString(normalized.hashCode()) + "_" + normalized.length();
+        return new File(dir, "vt_" + cleanKey + ".jpg");
+    }
+
+    public static String findCachedVideoThumbnailUri(Context context, String sourcePath) {
+        File thumb = getVideoThumbCacheFile(context, sourcePath);
+        if (thumb != null && thumb.exists() && thumb.length() > 0) {
+            return Uri.fromFile(thumb).toString();
+        }
+        return null;
+    }
+
+    public static String getOrGenerateVideoThumbnail(Context context, String sourcePath) {
+        String normalizedPath = normalizeLocalPath(sourcePath);
+        if (context == null || normalizedPath.isEmpty()) return null;
+
+        File thumbFile = getVideoThumbCacheFile(context, normalizedPath);
+        if (thumbFile != null && thumbFile.exists() && thumbFile.length() > 0) {
+            return Uri.fromFile(thumbFile).toString();
+        }
+
+        Bitmap frame = null;
+        MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+        try {
+            if (normalizedPath.startsWith("content://")) {
+                retriever.setDataSource(context, Uri.parse(normalizedPath));
+            } else {
+                File f = new File(normalizedPath);
+                if (!f.exists()) return null;
+                retriever.setDataSource(f.getAbsolutePath());
+            }
+            frame = retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame == null) {
+                frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            try {
+                retriever.release();
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (frame == null) {
+            try {
+                if (normalizedPath.startsWith("content://") && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    frame = context.getContentResolver().loadThumbnail(
+                        Uri.parse(normalizedPath),
+                        new Size(480, 480),
+                        null
+                    );
+                } else if (!normalizedPath.startsWith("content://")) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        frame = ThumbnailUtils.createVideoThumbnail(
+                            new File(normalizedPath),
+                            new Size(480, 480),
+                            null
+                        );
+                    } else {
+                        @SuppressWarnings("deprecation")
+                        Bitmap legacy = ThumbnailUtils.createVideoThumbnail(
+                            normalizedPath,
+                            MediaStore.Video.Thumbnails.MINI_KIND
+                        );
+                        frame = legacy;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+        }
+
+        if (frame == null || thumbFile == null) return null;
+
+        try {
+            int maxEdge = 480;
+            int w = frame.getWidth();
+            int h = frame.getHeight();
+            Bitmap scaled = frame;
+            if (w > maxEdge || h > maxEdge) {
+                float ratio = Math.min((float) maxEdge / w, (float) maxEdge / h);
+                scaled = Bitmap.createScaledBitmap(
+                    frame,
+                    Math.max(1, Math.round(w * ratio)),
+                    Math.max(1, Math.round(h * ratio)),
+                    true
+                );
+            }
+            try (FileOutputStream out = new FileOutputStream(thumbFile)) {
+                scaled.compress(Bitmap.CompressFormat.JPEG, 82, out);
+                out.flush();
+            }
+            if (scaled != frame) scaled.recycle();
+            frame.recycle();
+            return Uri.fromFile(thumbFile).toString();
         } catch (Exception ignored) {
             return null;
         }
@@ -440,82 +771,129 @@ public class SaverlyMediaHelper {
     }
 
     public static File copyMediaToSaverlyFolder(Context context, String sourcePath, String fileName, boolean isVideo) throws Exception {
-        File baseDir = Environment.getExternalStoragePublicDirectory(
-            isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
-        );
-        File targetDir = new File(baseDir, "Saverly");
-        if (!targetDir.exists() && !targetDir.mkdirs()) {
-            throw new IllegalStateException("Gagal membuat folder Saverly.");
+        return copyMediaToSaverlyFolder(context, sourcePath, fileName, isVideo, null);
+    }
+
+    public static File copyMediaToSaverlyFolder(Context context, String sourcePath, String fileName, boolean isVideo, String subFolder) throws Exception {
+        String cleanSource = sourcePath != null ? sourcePath.trim() : "";
+        if (cleanSource.startsWith("file://")) {
+            String p = Uri.parse(cleanSource).getPath();
+            if (p != null && !p.isEmpty()) cleanSource = p;
         }
 
-        boolean isContentUri = sourcePath != null && sourcePath.startsWith("content://");
-        File src = isContentUri ? null : new File(sourcePath);
+        boolean saveToMovies = isVideo && (
+            subFolder == null
+                || subFolder.trim().isEmpty()
+                || subFolder.toLowerCase(Locale.ROOT).contains("video")
+        );
+        File baseDir = Environment.getExternalStoragePublicDirectory(
+            saveToMovies ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
+        );
+        String lowerFile = fileName != null ? fileName.toLowerCase(Locale.ROOT) : "";
+        String lowerCleanSrc = cleanSource.toLowerCase(Locale.ROOT);
+        boolean looksLikeSticker = lowerFile.endsWith(".webp")
+            || lowerCleanSrc.endsWith(".webp")
+            || lowerCleanSrc.contains("whatsapp stickers")
+            || lowerCleanSrc.contains("whatsapp business stickers")
+            || lowerCleanSrc.contains(".stickers");
+        String defaultFolder = isVideo
+            ? "SAVERLY/Video"
+            : (looksLikeSticker ? "SAVERLY/Stickers" : "SAVERLY/Foto");
+        String folderName = (subFolder != null && !subFolder.trim().isEmpty()) ? subFolder.trim() : defaultFolder;
+        File targetDir = new File(baseDir, folderName);
+
+        boolean isContentUri = cleanSource.startsWith("content://");
+        File src = isContentUri ? null : new File(cleanSource);
         if (!isContentUri && (src == null || !src.exists())) {
-            throw new IllegalArgumentException("File sumber tidak ditemukan: " + sourcePath);
+            throw new IllegalArgumentException("File sumber tidak ditemukan: " + cleanSource);
         }
 
         String safeName = (fileName != null && !fileName.trim().isEmpty())
             ? fileName
             : (src != null ? src.getName() : ("media_" + System.currentTimeMillis() + (isVideo ? ".mp4" : ".jpg")));
-        File dst = new File(targetDir, "SAVERLY_" + safeName);
-
-        InputStream rawIn = isContentUri
-            ? context.getContentResolver().openInputStream(Uri.parse(sourcePath))
-            : new FileInputStream(src);
-        if (rawIn == null) {
-            throw new IllegalStateException("Gagal membuka file sumber.");
+        String destName = safeName.startsWith("SAVERLY_") ? safeName : ("SAVERLY_" + safeName);
+        File dst = new File(targetDir, destName);
+        if (dst.exists() && src != null && dst.length() == src.length()) {
+            return dst;
         }
 
-        try (InputStream in = rawIn; OutputStream out = new FileOutputStream(dst)) {
-            byte[] buf = new byte[8192];
-            int len;
-            while ((len = in.read(buf)) > 0) {
-                out.write(buf, 0, len);
+        try {
+            if (!targetDir.exists() && !targetDir.mkdirs()) {
+                throw new IllegalStateException("Gagal membuat folder " + folderName + ".");
             }
-            out.flush();
+            InputStream rawIn = isContentUri
+                ? context.getContentResolver().openInputStream(Uri.parse(cleanSource))
+                : new FileInputStream(src);
+            if (rawIn == null) {
+                throw new IllegalStateException("Gagal membuka file sumber.");
+            }
+            try (InputStream in = rawIn; OutputStream out = new FileOutputStream(dst)) {
+                byte[] buf = new byte[8192];
+                int len;
+                while ((len = in.read(buf)) > 0) {
+                    out.write(buf, 0, len);
+                }
+                out.flush();
+            }
+            MediaScannerConnection.scanFile(
+                context,
+                new String[]{dst.getAbsolutePath()},
+                null,
+                null
+            );
+            return dst;
+        } catch (Exception directError) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                String rootDir = saveToMovies
+                    ? Environment.DIRECTORY_MOVIES
+                    : Environment.DIRECTORY_PICTURES;
+                String relPath = rootDir + "/" + folderName + "/";
+                String lower = destName.toLowerCase(Locale.ROOT);
+                String mime = resolveMimeType(lower, isVideo ? "VIDEO" : "PHOTO");
+                Uri collection = isVideo
+                    ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                    : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+
+                android.content.ContentValues values = new android.content.ContentValues();
+                values.put(MediaStore.MediaColumns.DISPLAY_NAME, destName);
+                values.put(MediaStore.MediaColumns.MIME_TYPE, mime);
+                values.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+
+                ContentResolver cr = context.getContentResolver();
+                Uri inserted = cr.insert(collection, values);
+                if (inserted != null) {
+                    InputStream rawIn = isContentUri
+                        ? cr.openInputStream(Uri.parse(cleanSource))
+                        : new FileInputStream(src);
+                    if (rawIn == null) {
+                        throw directError;
+                    }
+                    try (InputStream in = rawIn; OutputStream out = cr.openOutputStream(inserted)) {
+                        if (out == null) {
+                            throw directError;
+                        }
+                        byte[] buf = new byte[8192];
+                        int len;
+                        while ((len = in.read(buf)) > 0) {
+                            out.write(buf, 0, len);
+                        }
+                        out.flush();
+                    }
+                    return new File(targetDir, destName);
+                }
+            }
+            throw directError;
         }
-
-        MediaScannerConnection.scanFile(
-            context,
-            new String[]{dst.getAbsolutePath()},
-            null,
-            null
-        );
-        return dst;
-    }
-
-    public static File saveStickerDataUrl(Context context, String fileName, String dataUrl) throws Exception {
-        int commaIdx = dataUrl.indexOf(',');
-        String base64 = commaIdx >= 0 ? dataUrl.substring(commaIdx + 1) : dataUrl;
-        byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
-
-        File baseDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES);
-        File stickerDir = new File(baseDir, "Saverly/Stickers");
-        if (!stickerDir.exists() && !stickerDir.mkdirs()) {
-            throw new IllegalStateException("Gagal membuat folder Saverly/Stickers.");
-        }
-
-        File dst = new File(stickerDir, fileName);
-        try (OutputStream out = new FileOutputStream(dst)) {
-            out.write(bytes);
-            out.flush();
-        }
-
-        MediaScannerConnection.scanFile(
-            context,
-            new String[]{dst.getAbsolutePath()},
-            null,
-            null
-        );
-        return dst;
     }
 
     public static void shareLocalFile(Context context, String sourcePath, String mimeType) {
+        String cleanPath = normalizeLocalPath(sourcePath);
+        if (cleanPath.isEmpty()) return;
         Uri uri;
-        if (sourcePath != null && sourcePath.startsWith("content://")) {
-            uri = Uri.parse(sourcePath);
+        if (cleanPath.startsWith("content://")) {
+            uri = Uri.parse(cleanPath);
         } else {
-            File file = new File(sourcePath);
+            File file = new File(cleanPath);
             if (!file.exists()) return;
             uri = FileProvider.getUriForFile(
                 context,
@@ -577,14 +955,14 @@ public class SaverlyMediaHelper {
         if (!store.isAutoStatusViewEnabled()) return 0;
 
         String mediaType = store.getAutoSvMediaType(); // PHOTO | VIDEO | BOTH
-        String folderMode = store.getAutoSvFolderMode(); // DEFAULT | CUSTOM
-        String customTreeUriStr = store.getAutoSvCustomFolderUri();
-        String quality = store.getAutoSvQuality(); // ORIGINAL | COMPRESSED
 
         JSONArray statuses = scanWhatsAppStatuses(context);
         if (statuses == null || statuses.length() == 0) return 0;
 
         int savedCount = 0;
+        java.text.SimpleDateFormat dateFmt = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
+        java.text.SimpleDateFormat hhmmFmt = new java.text.SimpleDateFormat("HHmm", Locale.US);
+
         for (int i = 0; i < statuses.length(); i++) {
             JSONObject item = statuses.optJSONObject(i);
             if (item == null) continue;
@@ -596,75 +974,93 @@ public class SaverlyMediaHelper {
             long lastModified = item.optLong("lastModifiedMs", 0L);
             String sourcePath = item.optString("filePath", "");
             String mimeType = item.optString("mimeType", isVideo ? "video/mp4" : "image/jpeg");
-            if (name.isEmpty() || sourcePath.isEmpty()) continue;
+            long sizeBytes = item.optLong("sizeBytes", 0L);
+            if (name.isEmpty() || sourcePath.isEmpty() || sizeBytes <= 0L) continue;
+
+            String creatorName = deriveStatusCreatorLabel(sourcePath);
+            if (store.isAutoSvCreatorExcluded(creatorName)) continue;
 
             String sourceId = name + "_" + lastModified;
             if (store.hasAutoSavedSourceId(sourceId)) continue;
 
+            String contentHash = computeSha256Hex(context, sourcePath);
+            if (!contentHash.isEmpty() && store.hasAutoSavedContentHash(contentHash)) continue;
+
             try {
-                String outFileName = "AUTOSV_" + name;
-                String savedPath = null;
-                long savedSize = 0L;
+                long tsForName = lastModified > 0L ? lastModified : System.currentTimeMillis();
+                java.util.Date statusDate = new java.util.Date(tsForName);
+                String safeCreator = sanitizeCreatorForFilename(creatorName);
+                String ext = extractExtension(name, isVideo ? ".mp4" : ".jpg");
+                String baseFileName = "SAVERLY_" + dateFmt.format(statusDate) + "_" + safeCreator + "_" + hhmmFmt.format(statusDate);
+                String outFileName = baseFileName + ext;
 
-                byte[] compressedBytes = null;
-                if (!isVideo && "COMPRESSED".equals(quality)) {
-                    compressedBytes = compressImageToJpegBytes(context, sourcePath);
-                }
-
-                if ("CUSTOM".equals(folderMode) && customTreeUriStr != null && !customTreeUriStr.isEmpty()) {
-                    Uri treeUri = Uri.parse(customTreeUriStr);
-                    String treeDocId = DocumentsContract.getTreeDocumentId(treeUri);
-                    Uri parentDocUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, treeDocId);
-                    Uri createdUri = DocumentsContract.createDocument(
-                        context.getContentResolver(),
-                        parentDocUri,
-                        compressedBytes != null ? "image/jpeg" : mimeType,
-                        compressedBytes != null ? replaceExtWithJpg(outFileName) : outFileName
-                    );
-                    if (createdUri != null) {
-                        try (OutputStream out = context.getContentResolver().openOutputStream(createdUri)) {
-                            if (out != null) {
-                                if (compressedBytes != null) {
-                                    out.write(compressedBytes);
-                                    savedSize = compressedBytes.length;
-                                } else {
-                                    savedSize = copySourceToStream(context, sourcePath, out);
-                                }
-                                out.flush();
-                            }
-                        }
-                        savedPath = createdUri.toString();
-                    }
-                }
-
-                if (savedPath == null) {
-                    File baseDir = Environment.getExternalStoragePublicDirectory(
+                File baseDir = Environment.getExternalStoragePublicDirectory(
+                    isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
+                );
+                File targetDir = new File(baseDir, "SAVERLY/AutoSV");
+                if (!targetDir.exists() && !targetDir.mkdirs()) {
+                    File fallbackBase = context.getExternalFilesDir(
                         isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
                     );
-                    File targetDir = new File(baseDir, "Saverly/AutoSV");
-                    if (!targetDir.exists() && !targetDir.mkdirs()) {
-                        File fallbackBase = context.getExternalFilesDir(
-                            isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES
-                        );
-                        targetDir = new File(fallbackBase != null ? fallbackBase : context.getFilesDir(), "Saverly/AutoSV");
-                        if (!targetDir.exists()) targetDir.mkdirs();
+                    targetDir = new File(fallbackBase != null ? fallbackBase : context.getFilesDir(), "SAVERLY/AutoSV");
+                    if (!targetDir.exists()) targetDir.mkdirs();
+                }
+
+                File dst = new File(targetDir, outFileName);
+                int suffixIdx = 2;
+                while (dst.exists()) {
+                    String existingHash = computeSha256Hex(context, dst.getAbsolutePath());
+                    if (!contentHash.isEmpty() && contentHash.equals(existingHash)) {
+                        dst = null;
+                        break;
                     }
-                    String finalName = compressedBytes != null ? replaceExtWithJpg(outFileName) : outFileName;
-                    File dst = new File(targetDir, finalName);
+                    outFileName = baseFileName + "_" + suffixIdx + ext;
+                    dst = new File(targetDir, outFileName);
+                    suffixIdx++;
+                }
+                if (dst == null) continue;
+
+                String savedPath = null;
+                long savedSize = 0L;
+                try {
                     try (OutputStream out = new FileOutputStream(dst)) {
-                        if (compressedBytes != null) {
-                            out.write(compressedBytes);
-                            savedSize = compressedBytes.length;
-                        } else {
-                            savedSize = copySourceToStream(context, sourcePath, out);
-                        }
+                        savedSize = copySourceToStream(context, sourcePath, out);
                         out.flush();
                     }
                     MediaScannerConnection.scanFile(context, new String[]{dst.getAbsolutePath()}, null, null);
                     savedPath = dst.getAbsolutePath();
+                } catch (Exception directWriteErr) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                        String rootDir = isVideo ? Environment.DIRECTORY_MOVIES : Environment.DIRECTORY_PICTURES;
+                        String relPath = rootDir + "/SAVERLY/AutoSV/";
+                        Uri collection = isVideo
+                            ? MediaStore.Video.Media.EXTERNAL_CONTENT_URI
+                            : MediaStore.Images.Media.EXTERNAL_CONTENT_URI;
+                        android.content.ContentValues values = new android.content.ContentValues();
+                        values.put(MediaStore.MediaColumns.DISPLAY_NAME, outFileName);
+                        values.put(MediaStore.MediaColumns.MIME_TYPE, mimeType);
+                        values.put(MediaStore.MediaColumns.RELATIVE_PATH, relPath);
+                        ContentResolver cr = context.getContentResolver();
+                        Uri inserted = cr.insert(collection, values);
+                        if (inserted != null) {
+                            try (OutputStream out = cr.openOutputStream(inserted)) {
+                                if (out != null) {
+                                    savedSize = copySourceToStream(context, sourcePath, out);
+                                    out.flush();
+                                    savedPath = inserted.toString();
+                                }
+                            }
+                        }
+                    }
+                    if (savedPath == null) {
+                        throw directWriteErr;
+                    }
                 }
 
-                String creatorName = deriveStatusCreatorLabel(sourcePath);
+                if (isVideo) {
+                    getOrGenerateVideoThumbnail(context, savedPath);
+                }
+
                 long savedNow = System.currentTimeMillis();
                 String id = "asv_" + Math.abs(sourceId.hashCode()) + "_" + savedNow;
                 store.recordAutoSavedStatus(
@@ -673,17 +1069,65 @@ public class SaverlyMediaHelper {
                     outFileName,
                     creatorName,
                     isVideo,
-                    compressedBytes != null ? "image/jpeg" : mimeType,
+                    mimeType,
                     savedPath,
-                    quality,
+                    "ORIGINAL",
                     savedSize,
-                    savedNow
+                    savedNow,
+                    contentHash
                 );
                 savedCount++;
             } catch (Exception ignored) {
             }
         }
         return savedCount;
+    }
+
+    private static String sanitizeCreatorForFilename(String creator) {
+        if (creator == null || creator.trim().isEmpty()) return "WhatsApp";
+        String clean = creator.trim().replaceAll("\\s+", "_").replaceAll("[^a-zA-Z0-9_-]", "");
+        return clean.isEmpty() ? "WhatsApp" : clean;
+    }
+
+    private static String extractExtension(String name, String fallback) {
+        if (name != null) {
+            int dot = name.lastIndexOf('.');
+            if (dot >= 0 && dot < name.length() - 1) {
+                String ext = name.substring(dot).toLowerCase(Locale.ROOT);
+                if (ext.length() <= 6) return ext;
+            }
+        }
+        return fallback;
+    }
+
+    private static String computeSha256Hex(Context context, String sourcePath) {
+        InputStream in = null;
+        try {
+            boolean isContentUri = sourcePath.startsWith("content://");
+            in = isContentUri
+                ? context.getContentResolver().openInputStream(Uri.parse(sourcePath))
+                : new FileInputStream(new File(sourcePath));
+            if (in == null) return "";
+            java.security.MessageDigest md = java.security.MessageDigest.getInstance("SHA-256");
+            byte[] buf = new byte[8192];
+            int len;
+            while ((len = in.read(buf)) > 0) {
+                md.update(buf, 0, len);
+            }
+            byte[] digest = md.digest();
+            StringBuilder sb = new StringBuilder();
+            for (byte b : digest) {
+                sb.append(String.format(Locale.US, "%02x", b));
+            }
+            return sb.toString();
+        } catch (Exception ignored) {
+            return "";
+        } finally {
+            try {
+                if (in != null) in.close();
+            } catch (Exception ignored) {
+            }
+        }
     }
 
     private static String deriveStatusCreatorLabel(String sourcePath) {

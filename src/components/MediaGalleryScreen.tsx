@@ -17,9 +17,11 @@ import {
   X,
 } from 'lucide-react';
 import { LocalMediaItem } from '../types/saverly';
-import { downloadMediaItem, shareMediaItem } from '../utils/mediaStore';
+import { isNativeAndroid, openNativeVideoPlayer } from '../services/nativeBridge';
+import { saveMediaItemResult, shareMediaItem } from '../utils/mediaStore';
 import { VideoPlayerModal } from './VideoPlayerModal';
-import { StickerMakerModal } from './StickerMakerModal';
+import { VideoThumbnail } from './VideoThumbnail';
+import { ZoomableImage } from './ZoomableImage';
 
 export type MediaCategoryType =
   | 'PHOTO'
@@ -31,6 +33,8 @@ export type MediaCategoryType =
   | 'DOC'
   | 'PROFILE';
 
+type CoreMediaTab = 'ALL' | 'PHOTO' | 'VIDEO' | 'STICKER';
+
 interface MediaGalleryScreenProps {
   emptyTitle: string;
   emptySubtitle: string;
@@ -38,8 +42,7 @@ interface MediaGalleryScreenProps {
   mediaPermGranted: boolean;
   mediaFolderEnabled: boolean;
   onFilesSelected: (files: FileList, isStatus?: boolean) => void;
-  onSaveSticker: (name: string, dataUrl: string, mimeType: string) => Promise<void>;
-  onRefresh: () => void;
+  onRefresh: () => Promise<number | void> | void;
   onShowToast: (msg: string) => void;
 }
 
@@ -94,14 +97,32 @@ function formatThumbnailDuration(seconds?: number): string {
 }
 
 function classifyMediaItem(item: LocalMediaItem): MediaCategoryType {
-  if (item.category) return item.category;
+  const lowerName = (item.name || '').toLowerCase();
+  const lowerPath = (item.filePath || '').toLowerCase();
+  const mime = (item.mimeType || '').toLowerCase();
 
-  const lowerName = item.name.toLowerCase();
-  const mime = item.mimeType.toLowerCase();
-
+  // Strict extension priority: .webp = STICKER, .mp4/.mkv/.3gp/.webm = VIDEO, .jpg/.jpeg/.png = PHOTO
+  if (
+    lowerName.endsWith('.webp') ||
+    lowerPath.endsWith('.webp') ||
+    mime.includes('webp') ||
+    item.category === 'STICKER' ||
+    lowerPath.includes('whatsapp stickers') ||
+    lowerPath.includes('whatsapp business stickers') ||
+    lowerPath.includes('.stickers') ||
+    lowerPath.includes('/stickers')
+  ) {
+    return 'STICKER';
+  }
+  if (
+    item.isVideo ||
+    item.category === 'VIDEO' ||
+    mime.startsWith('video/') ||
+    /\.(mp4|mkv|3gp|webm)$/i.test(lowerName)
+  ) {
+    return 'VIDEO';
+  }
   if (mime.includes('gif') || lowerName.endsWith('.gif')) return 'GIF';
-  if (mime.includes('webp') || lowerName.endsWith('.webp')) return 'STICKER';
-  if (item.isVideo) return 'VIDEO';
   if (
     mime.includes('ogg') ||
     lowerName.endsWith('.opus') ||
@@ -122,10 +143,17 @@ function classifyMediaItem(item: LocalMediaItem): MediaCategoryType {
   ) {
     return 'DOC';
   }
-  if (lowerName.includes('profile') || lowerName.includes('avatar')) {
+  if (item.category === 'PROFILE' || lowerName.includes('profile') || lowerName.includes('avatar')) {
     return 'PROFILE';
   }
+  if (item.category) return item.category;
   return 'PHOTO';
+}
+
+function getTargetSubFolderForCategory(cat: MediaCategoryType): string {
+  if (cat === 'STICKER') return 'SAVERLY/Stickers';
+  if (cat === 'VIDEO') return 'SAVERLY/Video';
+  return 'SAVERLY/Foto';
 }
 
 export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
@@ -135,15 +163,17 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
   mediaPermGranted,
   mediaFolderEnabled,
   onFilesSelected,
-  onSaveSticker,
   onRefresh,
   onShowToast,
 }) => {
   const [selectedCategory, setSelectedCategory] =
     useState<MediaCategoryType | null>(null);
+  const [mediaFilterTab, setMediaFilterTab] = useState<CoreMediaTab>('PHOTO');
   const [selectedItem, setSelectedItem] = useState<LocalMediaItem | null>(null);
-  const [showStickerMaker, setShowStickerMaker] = useState(false);
   const [durationsById, setDurationsById] = useState<Record<string, number>>({});
+  const [savedIds, setSavedIds] = useState<Record<string, boolean>>({});
+  const [savingIds, setSavingIds] = useState<Record<string, boolean>>({});
+  const [refreshing, setRefreshing] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -170,14 +200,93 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
     return map;
   }, [items, mediaPermGranted, mediaFolderEnabled]);
 
+  const isCoreMediaDetail =
+    selectedCategory === 'PHOTO' ||
+    selectedCategory === 'VIDEO' ||
+    selectedCategory === 'STICKER';
+
   const activeCategoryMeta = selectedCategory
     ? CATEGORY_CARDS.find((c) => c.key === selectedCategory) ?? null
     : null;
-  const activeItems = selectedCategory ? groupedItems[selectedCategory] : [];
+
+  const activeItems = useMemo(() => {
+    if (!selectedCategory) return [];
+    if (isCoreMediaDetail) {
+      if (mediaFilterTab === 'ALL') {
+        return [
+          ...groupedItems.PHOTO,
+          ...groupedItems.VIDEO,
+          ...groupedItems.STICKER,
+        ].sort((a, b) => b.lastModifiedMs - a.lastModifiedMs);
+      }
+      if (mediaFilterTab === 'PHOTO') return groupedItems.PHOTO;
+      if (mediaFilterTab === 'VIDEO') return groupedItems.VIDEO;
+      return groupedItems.STICKER;
+    }
+    return groupedItems[selectedCategory];
+  }, [selectedCategory, isCoreMediaDetail, mediaFilterTab, groupedItems]);
+
+  const handleManualRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      const count = await onRefresh();
+      onShowToast(
+        typeof count === 'number'
+          ? `Media diperbarui (${count} file)`
+          : 'Media diperbarui'
+      );
+    } catch {
+      onShowToast('Gagal memuat ulang folder media.');
+    } finally {
+      setRefreshing(false);
+    }
+  };
 
   const handleTriggerFilePicker = () => {
     fileInputRef.current?.click();
   };
+
+  const handleOpenItem = async (item: LocalMediaItem) => {
+    if (item.isVideo && isNativeAndroid()) {
+      const nativePath = item.filePath || item.dataUrl;
+      if (!nativePath) {
+        onShowToast('File belum ditemukan, buka WhatsApp dulu agar file ter-download');
+        return;
+      }
+      const opened = await openNativeVideoPlayer(nativePath, item.name);
+      if (opened) return;
+    }
+    if (!item.dataUrl && !item.filePath) {
+      onShowToast('File belum ditemukan, buka WhatsApp dulu agar file ter-download');
+      return;
+    }
+    setSelectedItem(item);
+  };
+
+  const handleSaveItem = async (
+    e: React.MouseEvent,
+    item: LocalMediaItem
+  ) => {
+    e.stopPropagation();
+    if (savingIds[item.id]) return;
+    setSavingIds((prev) => ({ ...prev, [item.id]: true }));
+    try {
+      const cat = classifyMediaItem(item);
+      const res = await saveMediaItemResult(item, getTargetSubFolderForCategory(cat));
+      if (res.ok) {
+        setSavedIds((prev) => ({ ...prev, [item.id]: true }));
+        onShowToast('Berhasil disimpan');
+      } else {
+        onShowToast(res.message);
+      }
+    } finally {
+      setSavingIds((prev) => ({ ...prev, [item.id]: false }));
+    }
+  };
+
+  const isVideoGridView =
+    selectedCategory === 'VIDEO' && mediaFilterTab === 'VIDEO';
 
   return (
     <div className="space-y-4 min-h-[70vh]">
@@ -218,31 +327,17 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
 
               <button
                 type="button"
-                onClick={onRefresh}
+                onClick={() => void handleManualRefresh()}
                 aria-label="Refresh"
                 title="Refresh"
                 className="w-[40px] h-[40px] rounded-full bg-[#0A0A0A] border border-[#222222] flex items-center justify-center text-[#888888] hover:text-white cursor-pointer shrink-0"
               >
-                <RefreshCw className="w-4 h-4" />
+                <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-white' : ''}`} />
               </button>
             </div>
           </div>
 
-          {/* Wide Free Banner: BUAT STICKER (No Crown) */}
-          <button
-            type="button"
-            onClick={() => setShowStickerMaker(true)}
-            className="w-full h-14 px-4 rounded-[16px] bg-[#121212] border border-[#262626] hover:border-[#3A3A3A] flex items-center gap-3 text-left transition-colors cursor-pointer"
-          >
-            <div className="w-9 h-9 rounded-xl bg-[#0A0A0A] border border-[#262626] flex items-center justify-center text-white shrink-0">
-              <Sticker className="w-5 h-5" />
-            </div>
-            <span className="text-sm font-extrabold tracking-wide text-white">
-              BUAT STICKER
-            </span>
-          </button>
-
-          {/* Symmetrical 2-Column 8-Category Grid (Vertical Scroll Only, Zero Locks) */}
+          {/* Symmetrical 2-Column 8-Category Grid */}
           <div className="grid grid-cols-2 gap-3">
             {CATEGORY_CARDS.map(({ key, label, Icon }) => {
               const count = groupedItems[key].length;
@@ -250,7 +345,12 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
                 <button
                   key={key}
                   type="button"
-                  onClick={() => setSelectedCategory(key)}
+                  onClick={() => {
+                    setSelectedCategory(key);
+                    if (key === 'PHOTO') setMediaFilterTab('PHOTO');
+                    else if (key === 'VIDEO') setMediaFilterTab('VIDEO');
+                    else if (key === 'STICKER') setMediaFilterTab('STICKER');
+                  }}
                   className="rounded-[16px] bg-[#121212] border border-[#262626] hover:border-[#3A3A3A] p-4 min-h-[124px] flex flex-col justify-between text-left transition-colors cursor-pointer"
                 >
                   <div className="w-8 h-8 rounded-lg bg-[#0A0A0A] border border-[#262626] flex items-center justify-center text-white">
@@ -288,7 +388,15 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
                   JELAJAH MEDIA
                 </p>
                 <h1 className="text-[20px] font-bold text-white truncate">
-                  {activeCategoryMeta?.label ?? 'Media'}
+                  {isCoreMediaDetail
+                    ? mediaFilterTab === 'ALL'
+                      ? 'Semua Media'
+                      : mediaFilterTab === 'PHOTO'
+                        ? 'Foto'
+                        : mediaFilterTab === 'VIDEO'
+                          ? 'Video'
+                          : 'Stiker'
+                    : (activeCategoryMeta?.label ?? 'Media')}
                 </h1>
               </div>
             </div>
@@ -305,15 +413,50 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
 
               <button
                 type="button"
-                onClick={onRefresh}
+                onClick={() => void handleManualRefresh()}
                 aria-label="Refresh"
                 title="Refresh"
                 className="w-[40px] h-[40px] rounded-full bg-[#0A0A0A] border border-[#222222] flex items-center justify-center text-[#888888] hover:text-white cursor-pointer shrink-0"
               >
-                <RefreshCw className="w-4 h-4" />
+                <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin text-white' : ''}`} />
               </button>
             </div>
           </div>
+
+          {/* 4-Tab Separated Filter: Semua / Foto / Video / Stiker */}
+          {isCoreMediaDetail && (
+            <div className="grid grid-cols-4 gap-1.5">
+              {(
+                [
+                  { id: 'ALL', label: 'Semua' },
+                  { id: 'PHOTO', label: 'Foto' },
+                  { id: 'VIDEO', label: 'Video' },
+                  { id: 'STICKER', label: 'Stiker' },
+                ] as const
+              ).map(({ id, label }) => {
+                const active = mediaFilterTab === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => {
+                      setMediaFilterTab(id);
+                      if (id === 'PHOTO') setSelectedCategory('PHOTO');
+                      if (id === 'VIDEO') setSelectedCategory('VIDEO');
+                      if (id === 'STICKER') setSelectedCategory('STICKER');
+                    }}
+                    className={`h-9 rounded-full text-xs font-semibold transition-colors cursor-pointer whitespace-nowrap ${
+                      active
+                        ? 'bg-white text-black font-bold'
+                        : 'bg-[#1A1A1A] text-[#888888] hover:text-white border border-[#262626]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Category Body */}
           {!mediaFolderEnabled ? (
@@ -335,7 +478,7 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
               <div className="mt-4 flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={onRefresh}
+                  onClick={() => void handleManualRefresh()}
                   className="h-10 px-4 rounded-xl bg-white text-black font-bold text-xs hover:bg-neutral-200 cursor-pointer whitespace-nowrap"
                 >
                   Refresh
@@ -349,27 +492,26 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
                 </button>
               </div>
             </div>
-          ) : selectedCategory === 'VIDEO' ? (
+          ) : isVideoGridView ? (
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-3">
               {activeItems.map((item) => {
                 const rawDuration = item.durationSec ?? durationsById[item.id];
                 const durationText = formatThumbnailDuration(rawDuration);
                 const timeStr = formatIndonesianTimestamp(item.lastModifiedMs);
+                const isSaved = Boolean(savedIds[item.id]);
+                const isSaving = Boolean(savingIds[item.id]);
 
                 return (
                   <div
                     key={item.id}
-                    onClick={() => setSelectedItem(item)}
+                    onClick={() => void handleOpenItem(item)}
                     className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] overflow-hidden hover:border-[#333333] transition-colors cursor-pointer flex flex-col"
                   >
                     <div className="relative aspect-square bg-[#121212] overflow-hidden">
-                      <video
-                        src={item.dataUrl}
-                        muted
-                        playsInline
-                        preload="metadata"
-                        onLoadedMetadata={(e) => {
-                          const dur = e.currentTarget.duration;
+                      <VideoThumbnail
+                        item={item}
+                        className="w-full h-full object-cover pointer-events-none"
+                        onDurationDetected={(dur) => {
                           if (
                             Number.isFinite(dur) &&
                             dur > 0 &&
@@ -382,15 +524,27 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
                             }));
                           }
                         }}
-                        className="w-full h-full object-cover"
                       />
-                      <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                      <div className="absolute inset-0 bg-black/30 flex items-center justify-center pointer-events-none">
                         <div className="w-11 h-11 rounded-full bg-black/70 border border-white/25 flex items-center justify-center text-white">
                           <Play className="w-5 h-5 fill-white ml-0.5" />
                         </div>
                       </div>
+                      <button
+                        type="button"
+                        disabled={isSaving}
+                        onClick={(e) => void handleSaveItem(e, item)}
+                        className={`absolute top-2 right-2 z-20 px-2 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 shadow cursor-pointer ${
+                          isSaved
+                            ? 'bg-emerald-600 text-white'
+                            : 'bg-black/75 backdrop-blur-sm text-white hover:bg-black/95'
+                        }`}
+                      >
+                        <Download className="w-3 h-3" />
+                        <span>{isSaving ? '...' : isSaved ? 'Tersimpan ✓' : 'Simpan'}</span>
+                      </button>
                       {durationText && (
-                        <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono font-semibold text-white tabular-nums">
+                        <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono font-semibold text-white tabular-nums pointer-events-none">
                           {durationText}
                         </span>
                       )}
@@ -415,28 +569,55 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
             <div className="space-y-3">
               {activeItems.map((item) => {
                 const timeStr = formatIndonesianTimestamp(item.lastModifiedMs);
+                const itemCategory = classifyMediaItem(item);
+                const isSticker = itemCategory === 'STICKER';
+                const isVideo = itemCategory === 'VIDEO' || item.isVideo;
                 const isVisual =
-                  selectedCategory === 'PHOTO' ||
-                  selectedCategory === 'STICKER' ||
-                  selectedCategory === 'GIF' ||
-                  selectedCategory === 'PROFILE';
+                  itemCategory === 'PHOTO' ||
+                  isSticker ||
+                  itemCategory === 'GIF' ||
+                  itemCategory === 'PROFILE';
+                const itemLabel =
+                  CATEGORY_CARDS.find((c) => c.key === itemCategory)?.label ??
+                  activeCategoryMeta?.label ??
+                  'Media';
+                const isSaved = Boolean(savedIds[item.id]);
+                const isSaving = Boolean(savingIds[item.id]);
 
                 return (
                   <div
                     key={item.id}
-                    onClick={() => setSelectedItem(item)}
-                    className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-3 flex items-start gap-3 hover:border-[#333333] transition-colors cursor-pointer"
+                    onClick={() => void handleOpenItem(item)}
+                    className="rounded-[16px] bg-[#0A0A0A] border border-[#222222] p-3 flex items-center gap-3 hover:border-[#333333] transition-colors cursor-pointer"
                   >
-                    <div className="w-[52px] h-[52px] rounded-full bg-[#1A1A1A] border border-[#262626] flex items-center justify-center text-white shrink-0 overflow-hidden">
-                      {isVisual && item.dataUrl ? (
+                    <div
+                      className={`w-[54px] h-[54px] flex items-center justify-center text-white shrink-0 overflow-hidden relative ${
+                        isSticker
+                          ? 'rounded-xl bg-transparent'
+                          : 'rounded-xl bg-[#1A1A1A] border border-[#262626]'
+                      }`}
+                    >
+                      {isVideo ? (
+                        <>
+                          <VideoThumbnail
+                            item={item}
+                            className="w-full h-full object-cover pointer-events-none"
+                          />
+                          <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
+                            <Play className="w-4 h-4 fill-white text-white" />
+                          </div>
+                        </>
+                      ) : isVisual && item.dataUrl ? (
                         <img
                           src={item.dataUrl}
                           alt={item.name}
-                          className="w-full h-full object-cover"
+                          className={`w-full h-full ${
+                            isSticker ? 'object-contain bg-transparent' : 'object-cover'
+                          }`}
                         />
-                      ) : selectedCategory === 'AUDIO' ? (
+                      ) : itemCategory === 'AUDIO' ? (
                         <Music className="w-6 h-6 text-white" />
-                      ) : selectedCategory === 'VOICE' ? (
+                      ) : itemCategory === 'VOICE' ? (
                         <Mic className="w-6 h-6 text-white" />
                       ) : (
                         <FileText className="w-6 h-6 text-white" />
@@ -445,36 +626,40 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
 
                     <div className="flex-1 min-w-0 flex flex-col justify-center py-0.5 space-y-0.5">
                       <div className="flex items-center justify-between gap-2">
-                        <p className="text-[15px] font-bold text-white truncate">
+                        <p className="text-[14px] font-bold text-white truncate">
                           {item.name}
                         </p>
-                        <span className="text-[11px] font-mono text-[#888888] shrink-0">
+                        <span className="text-[10px] font-mono text-[#888888] shrink-0">
                           {timeStr}
                         </span>
                       </div>
                       <p className="text-xs text-white/80 truncate">
-                        {activeCategoryMeta?.label ?? 'Media'} WhatsApp
+                        {itemLabel} WhatsApp
                       </p>
-                      <p className="text-[11px] font-mono text-[#888888]">
+                      <p className="text-[10px] font-mono text-[#888888]">
                         {Math.round(item.sizeBytes / 1024)} KB
                       </p>
                     </div>
+
+                    <button
+                      type="button"
+                      disabled={isSaving}
+                      onClick={(e) => void handleSaveItem(e, item)}
+                      className={`h-9 px-3 rounded-xl text-[11px] font-bold flex items-center gap-1 shrink-0 cursor-pointer whitespace-nowrap ${
+                        isSaved
+                          ? 'bg-emerald-600 text-white'
+                          : 'bg-white text-black hover:bg-neutral-200'
+                      }`}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>{isSaving ? '...' : isSaved ? 'Tersimpan ✓' : 'Simpan'}</span>
+                    </button>
                   </div>
                 );
               })}
             </div>
           )}
         </>
-      )}
-
-      {/* Free Sticker Maker Modal */}
-      {showStickerMaker && (
-        <StickerMakerModal
-          existingPhotos={groupedItems.PHOTO}
-          onSaveSticker={onSaveSticker}
-          onClose={() => setShowStickerMaker(false)}
-          onShowToast={onShowToast}
-        />
       )}
 
       {/* Fullscreen Video Player */}
@@ -486,9 +671,15 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
         />
       )}
 
-      {/* Non-Video Lightbox (Foto / Stiker / GIF / Audio / Voice Note / Dokumen / Foto Profil) */}
+      {/* Non-Video Lightbox (Foto zoomable / Stiker transparan / Audio / Voice Note / Dokumen) */}
       {selectedItem && !selectedItem.isVideo && (
-        <div className="fixed inset-0 z-50 bg-black/95 flex flex-col justify-between p-4">
+        <div
+          className={`fixed inset-0 z-50 flex flex-col justify-between p-4 ${
+            classifyMediaItem(selectedItem) === 'STICKER'
+              ? 'bg-black/85 backdrop-blur-md'
+              : 'bg-black/95'
+          }`}
+        >
           <div className="flex justify-end">
             <button
               type="button"
@@ -534,10 +725,10 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
                 </p>
               </div>
             ) : (
-              <img
+              <ZoomableImage
                 src={selectedItem.dataUrl}
                 alt={selectedItem.name}
-                className="max-h-full max-w-full object-contain rounded-xl"
+                transparent={classifyMediaItem(selectedItem) === 'STICKER'}
               />
             )}
           </div>
@@ -549,14 +740,24 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
             <div className="grid grid-cols-2 gap-2.5">
               <button
                 type="button"
-                onClick={async () => {
-                  const msg = await downloadMediaItem(selectedItem);
-                  onShowToast(msg);
-                }}
-                className="h-[46px] rounded-xl bg-white text-black font-bold text-xs flex items-center justify-center gap-1.5 hover:bg-neutral-200 cursor-pointer whitespace-nowrap"
+                disabled={Boolean(savingIds[selectedItem.id])}
+                onClick={(e) => void handleSaveItem(e, selectedItem)}
+                className={`h-[46px] rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${
+                  savedIds[selectedItem.id]
+                    ? 'bg-emerald-600 text-white'
+                    : 'bg-white text-black hover:bg-neutral-200'
+                }`}
               >
                 <Download className="w-4 h-4" />
-                <span>SIMPAN</span>
+                <span>
+                  {savingIds[selectedItem.id]
+                    ? 'MENYIMPAN...'
+                    : savedIds[selectedItem.id]
+                      ? 'TERSIMPAN ✓'
+                      : classifyMediaItem(selectedItem) === 'STICKER'
+                        ? 'SIMPAN STIKER'
+                        : 'SIMPAN'}
+                </span>
               </button>
 
               <button
@@ -577,3 +778,4 @@ export const MediaGalleryScreen: React.FC<MediaGalleryScreenProps> = ({
     </div>
   );
 };
+

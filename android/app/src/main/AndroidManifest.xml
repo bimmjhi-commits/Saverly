@@ -52,6 +52,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".SaverlyVideoPlayerActivity"
+            android:configChanges="orientation|keyboardHidden|screenSize"
+            android:exported="false"
+            android:theme="@style/AppTheme.NoActionBar" />
+
         <!-- NotificationListenerService for capturing WhatsApp & deleted messages -->
         <service
             android:name=".SaverlyNotificationService"

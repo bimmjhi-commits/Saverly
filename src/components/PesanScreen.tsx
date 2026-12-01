@@ -4,9 +4,12 @@ import {
   Camera,
   Download,
   Image as ImageIcon,
+  Loader2,
   Play,
   Search,
   Share2,
+  ShieldAlert,
+  Sticker,
   Trash2,
   Users,
   Video,
@@ -16,17 +19,38 @@ import { LocalMediaItem, SavedMessageEntity } from '../types/saverly';
 import {
   exportNativeChatText,
   isNativeAndroid,
+  openNativeVideoPlayer,
   shareNativeText,
 } from '../services/nativeBridge';
-import { downloadMediaItem, shareMediaItem } from '../utils/mediaStore';
+import { saveMediaItemResult, shareMediaItem } from '../utils/mediaStore';
+import {
+  cleanInvisibleAndCount,
+  isAllowedWhatsAppPackage,
+  isOwnAccountSender,
+  normalizeConversationKey,
+  normalizeThreadTitle,
+  parseEmbeddedGroupSender,
+} from '../services/notificationProcessor';
 import { VideoPlayerModal } from './VideoPlayerModal';
+import { VideoThumbnail } from './VideoThumbnail';
+import { ZoomableImage } from './ZoomableImage';
+
+export { normalizeThreadTitle };
 
 interface PesanScreenProps {
   messages: SavedMessageEntity[];
   mediaItems: LocalMediaItem[];
+  mediaPermGranted: boolean;
   highlightedWords: string[];
   onClearConversations: (titles: string[]) => void;
   onDeleteThread: (conversationTitle: string, isGroup: boolean) => void;
+  onAttachMessageMedia?: (
+    messageId: number,
+    mediaPath: string,
+    mediaUrl: string,
+    mediaType: 'PHOTO' | 'VIDEO' | 'STICKER'
+  ) => void;
+  onRequestMediaPermission?: () => void;
   onRefresh: () => void;
   onShowToast: (msg: string) => void;
 }
@@ -41,6 +65,7 @@ interface ConversationThread {
   timestamp: number;
   isDeleted: boolean;
   isMedia: boolean;
+  lastMediaType: 'PHOTO' | 'VIDEO' | 'STICKER' | null;
   avatarUrl?: string;
   messages: SavedMessageEntity[];
 }
@@ -62,13 +87,6 @@ function getAvatarColor(name: string): string {
     hash = (hash * 31 + name.charCodeAt(i)) | 0;
   }
   return AVATAR_COLORS[Math.abs(hash) % AVATAR_COLORS.length];
-}
-
-export function normalizeThreadTitle(raw: string): string {
-  return raw
-    .trim()
-    .replace(/\s*\(\d+\s+(?:pesan|messages?)\)\s*$/i, '')
-    .trim();
 }
 
 function formatIndonesianTimestamp(timestamp: number): string {
@@ -131,68 +149,249 @@ function renderHighlightedMessage(
   });
 }
 
-function matchMediaItemForMessage(
-  msg: SavedMessageEntity,
+function isStickerPathOrName(value?: string): boolean {
+  if (!value) return false;
+  const lower = value.toLowerCase();
+  return (
+    lower.endsWith('.webp') ||
+    lower.includes('.webp?') ||
+    lower.includes('whatsapp stickers') ||
+    lower.includes('whatsapp business stickers') ||
+    lower.includes('.stickers') ||
+    lower.includes('/stickers')
+  );
+}
+
+function isStickerMediaItem(item: LocalMediaItem): boolean {
+  if (item.category === 'STICKER') return true;
+  if ((item.mimeType || '').toLowerCase().includes('webp')) return true;
+  return isStickerPathOrName(item.filePath) || isStickerPathOrName(item.name);
+}
+
+function isVideoPathOrName(value?: string): boolean {
+  if (!value) return false;
+  const lower = value.toLowerCase();
+  return (
+    lower.endsWith('.mp4') ||
+    lower.endsWith('.mkv') ||
+    lower.endsWith('.3gp') ||
+    lower.endsWith('.webm') ||
+    lower.includes('.mp4?') ||
+    lower.includes('whatsapp video')
+  );
+}
+
+function isPhotoPathOrName(value?: string): boolean {
+  if (!value) return false;
+  const lower = value.toLowerCase();
+  return (
+    lower.endsWith('.jpg') ||
+    lower.endsWith('.jpeg') ||
+    lower.endsWith('.png') ||
+    lower.includes('.jpg?') ||
+    lower.includes('.jpeg?') ||
+    lower.includes('.png?')
+  );
+}
+
+function detectMessageMediaType(
+  msg: SavedMessageEntity
+): 'PHOTO' | 'VIDEO' | 'STICKER' | null {
+  // Strict extension priority: .webp = STICKER, .mp4/.mkv/.3gp/.webm = VIDEO, .jpg/.jpeg/.png = PHOTO
+  if (isStickerPathOrName(msg.mediaPath) || isStickerPathOrName(msg.mediaUrl)) {
+    return 'STICKER';
+  }
+  if (isVideoPathOrName(msg.mediaPath) || isVideoPathOrName(msg.mediaUrl)) {
+    return 'VIDEO';
+  }
+  if (isPhotoPathOrName(msg.mediaPath) || isPhotoPathOrName(msg.mediaUrl)) {
+    return 'PHOTO';
+  }
+
+  const text = msg.text || '';
+  const lower = text.toLowerCase();
+
+  if (
+    /stiker|sticker|webp/i.test(lower) ||
+    text.includes('🖼️') ||
+    text.includes('🏷') ||
+    text.includes('💟')
+  ) {
+    return 'STICKER';
+  }
+
+  if (msg.mediaType) return msg.mediaType;
+
+  if (
+    /\bvideo\b|mengirim video|memutar video|\.mp4|\.mkv|\.3gp|\.webm/i.test(lower) ||
+    text.includes('🎥') ||
+    text.includes('📹')
+  ) {
+    return 'VIDEO';
+  }
+  if (
+    /\bfoto\b|\bimage\b|\bgambar\b|\bphoto\b|mengirim foto|mengirim gambar|\.jpg|\.jpeg|\.png/i.test(lower) ||
+    text.includes('📷')
+  ) {
+    return 'PHOTO';
+  }
+  return null;
+}
+
+function formatDurationLabel(seconds?: number): string {
+  if (seconds == null || !Number.isFinite(seconds) || seconds <= 0) return '';
+  const total = Math.floor(seconds);
+  const mins = Math.floor(total / 60);
+  const secs = total % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function isMediaCaptionPlaceholder(text: string): boolean {
+  const cleaned = text
+    .replace(/[📷🎥📹🖼️🏷️🏷💟]/g, '')
+    .replace(/^\(\d+[:.]\d+\)\s*/, '')
+    .trim()
+    .toLowerCase();
+  return (
+    cleaned === '' ||
+    cleaned === 'foto' ||
+    cleaned === 'photo' ||
+    cleaned === 'image' ||
+    cleaned === 'gambar' ||
+    cleaned === 'mengirim foto' ||
+    cleaned === 'mengirim gambar' ||
+    cleaned === 'video' ||
+    cleaned === 'mengirim video' ||
+    cleaned === 'stiker' ||
+    cleaned === 'sticker' ||
+    cleaned === 'mengirim stiker' ||
+    /^\d+\s+(foto|photo|image|video|stiker|sticker)$/i.test(cleaned)
+  );
+}
+
+const MAX_TIMESTAMP_DIFF_MS = 60 * 1000; // 60 seconds strict tolerance
+const STICKER_FALLBACK_DIFF_MS = 15 * 1000;
+
+function resolveMediaMapForThread(
+  threadMessages: SavedMessageEntity[],
   mediaItems: LocalMediaItem[]
-): { media?: LocalMediaItem; type: 'PHOTO' | 'VIDEO' | 'STICKER' | null } {
-  const lower = msg.text.toLowerCase();
-  const isVideoMsg = /video|mp4|mkv|3gp|memutar video|mengirim video/i.test(lower);
-  const isStickerMsg = /stiker|sticker|webp/i.test(lower);
-  const isPhotoMsg = /foto|image|gambar|photo|mengirim foto|mengirim gambar/i.test(lower);
+): Map<number, { media?: LocalMediaItem; type: 'PHOTO' | 'VIDEO' | 'STICKER' | null }> {
+  const result = new Map<
+    number,
+    { media?: LocalMediaItem; type: 'PHOTO' | 'VIDEO' | 'STICKER' | null }
+  >();
 
-  if (!isVideoMsg && !isStickerMsg && !isPhotoMsg) {
-    return { type: null };
-  }
+  // Filter out status items; prioritize SAVERLY copies if present so no duplicates
+  const chatMediaCandidates = mediaItems.filter((item) => !item.isStatus);
+  const usedIds = new Set<string>();
 
-  // Find closest media item within 2 minutes (120,000 ms)
-  let bestMatch: LocalMediaItem | undefined;
-  let minDiff = 120000;
-
-  for (const item of mediaItems) {
-    const diff = Math.abs(item.lastModifiedMs - msg.timestamp);
-    if (diff <= minDiff) {
-      const isItemVideo = item.isVideo;
-      const isItemSticker = item.category === 'STICKER';
-      const isItemPhoto = !item.isVideo && item.category !== 'STICKER';
-
-      if (
-        (isVideoMsg && isItemVideo) ||
-        (isStickerMsg && isItemSticker) ||
-        (isPhotoMsg && isItemPhoto) ||
-        (!isVideoMsg && !isStickerMsg && !isPhotoMsg)
-      ) {
-        minDiff = diff;
-        bestMatch = item;
-      }
+  for (const msg of threadMessages) {
+    const type = detectMessageMediaType(msg);
+    if (!type) {
+      result.set(msg.id, { type: null });
+      continue;
     }
-  }
 
-  // Fallback: if exact category match wasn't found, find any media within 2 min
-  if (!bestMatch) {
-    for (const item of mediaItems) {
+    // 1. Already linked and saved in DB
+    if (msg.mediaUrl) {
+      const existingItem = chatMediaCandidates.find(
+        (item) =>
+          item.filePath === msg.mediaPath || item.dataUrl === msg.mediaUrl
+      );
+      if (existingItem) {
+        usedIds.add(existingItem.id);
+        const finalType: 'PHOTO' | 'VIDEO' | 'STICKER' =
+          isStickerMediaItem(existingItem) ? 'STICKER' : type;
+        result.set(msg.id, { media: existingItem, type: finalType });
+        continue;
+      }
+      const fallbackSticker =
+        type === 'STICKER' ||
+        isStickerPathOrName(msg.mediaPath) ||
+        isStickerPathOrName(msg.mediaUrl);
+      const resolvedType: 'PHOTO' | 'VIDEO' | 'STICKER' = fallbackSticker
+        ? 'STICKER'
+        : type;
+      result.set(msg.id, {
+        media: {
+          id: `saved_msg_${msg.id}`,
+          name:
+            msg.mediaPath?.split('/').pop() ||
+            `SAVERLY_${msg.id}.${resolvedType === 'VIDEO' ? 'mp4' : resolvedType === 'STICKER' ? 'webp' : 'jpg'}`,
+          dataUrl: msg.mediaUrl,
+          filePath: msg.mediaPath,
+          mimeType:
+            resolvedType === 'VIDEO'
+              ? 'video/mp4'
+              : resolvedType === 'STICKER'
+                ? 'image/webp'
+                : 'image/jpeg',
+          isVideo: resolvedType === 'VIDEO',
+          isStatus: false,
+          category: resolvedType,
+          sizeBytes: 0,
+          lastModifiedMs: msg.timestamp,
+        },
+        type: resolvedType,
+      });
+      continue;
+    }
+
+    // 2. Timestamp match (max 60 seconds difference), picking closest/newest matching category
+    let bestMatch: LocalMediaItem | undefined;
+    let bestScore = Number.POSITIVE_INFINITY;
+
+    for (const item of chatMediaCandidates) {
+      if (usedIds.has(item.id)) continue;
+
+      const isItemVideo = item.isVideo || item.category === 'VIDEO';
+      const isItemSticker = isStickerMediaItem(item);
+      const isItemPhoto =
+        !isItemVideo &&
+        !isItemSticker &&
+        (item.category === 'PHOTO' || item.category === undefined);
+
+      const typeMatches =
+        (type === 'PHOTO' && isItemPhoto) ||
+        (type === 'VIDEO' && isItemVideo) ||
+        (type === 'STICKER' && isItemSticker);
+      if (!typeMatches) continue;
+
       const diff = Math.abs(item.lastModifiedMs - msg.timestamp);
-      if (diff <= 60000) {
+      if (diff > MAX_TIMESTAMP_DIFF_MS) continue;
+
+      const isSavedInSaverly = (item.filePath || '').toLowerCase().includes('/saverly');
+      const score = diff - (isSavedInSaverly ? 500 : 0);
+
+      if (score < bestScore) {
+        bestScore = score;
         bestMatch = item;
-        break;
       }
     }
+
+    // If a generic image notification matched no photo, check if a WhatsApp sticker arrived within 15s
+    if (!bestMatch && type === 'PHOTO' && !/\.(jpg|jpeg|png)\b/i.test(msg.text || '')) {
+      for (const item of chatMediaCandidates) {
+        if (usedIds.has(item.id) || !isStickerMediaItem(item)) continue;
+        const diff = Math.abs(item.lastModifiedMs - msg.timestamp);
+        if (diff <= STICKER_FALLBACK_DIFF_MS && diff < bestScore) {
+          bestScore = diff;
+          bestMatch = item;
+        }
+      }
+    }
+
+    if (bestMatch) {
+      usedIds.add(bestMatch.id);
+    }
+
+    const finalType: 'PHOTO' | 'VIDEO' | 'STICKER' =
+      bestMatch && isStickerMediaItem(bestMatch) ? 'STICKER' : type;
+
+    result.set(msg.id, { media: bestMatch, type: finalType });
   }
 
-  const mediaType: 'PHOTO' | 'VIDEO' | 'STICKER' | null = isVideoMsg
-    ? 'VIDEO'
-    : isStickerMsg
-      ? 'STICKER'
-      : isPhotoMsg
-        ? 'PHOTO'
-        : bestMatch
-          ? bestMatch.isVideo
-            ? 'VIDEO'
-            : bestMatch.category === 'STICKER'
-              ? 'STICKER'
-              : 'PHOTO'
-          : null;
-
-  return { media: bestMatch, type: mediaType };
+  return result;
 }
 
 const AvatarCircle: React.FC<{
@@ -233,9 +432,12 @@ const AvatarCircle: React.FC<{
 export const PesanScreen: React.FC<PesanScreenProps> = ({
   messages,
   mediaItems,
+  mediaPermGranted,
   highlightedWords,
   onClearConversations,
   onDeleteThread,
+  onAttachMessageMedia,
+  onRequestMediaPermission,
   onRefresh,
   onShowToast,
 }) => {
@@ -244,51 +446,121 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
   const [selectedThreadKey, setSelectedThreadKey] = useState<string | null>(null);
   const [fullscreenMedia, setFullscreenMedia] = useState<LocalMediaItem | null>(null);
   const [savedMediaIds, setSavedMediaIds] = useState<Record<string, boolean>>({});
+  const [savingMediaIds, setSavingMediaIds] = useState<Record<string, boolean>>({});
+  const [durationsById, setDurationsById] = useState<Record<string, number>>({});
 
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const persistedLinksRef = useRef<Set<number>>(new Set());
 
   const threads = useMemo(() => {
-    const map = new Map<string, SavedMessageEntity[]>();
-    for (const m of messages) {
-      const normalizedTitle = normalizeThreadTitle(
-        m.conversationTitle || m.sender || 'Kontak'
+    const threadMap = new Map<string, ConversationThread>();
+    const seenMsgKeysByThread = new Map<string, Set<string>>();
+
+    for (const rawMsg of messages) {
+      // 3. FILTER HANYA WHATSAPP
+      if (!isAllowedWhatsAppPackage(rawMsg.packageName)) continue;
+
+      // 4. FILTER PESAN KELUAR (VERSI AMAN - cek pengirim saja, bukan isi pesan)
+      if (isOwnAccountSender(rawMsg.sender)) continue;
+
+      // Parse embedded "~Fahmi: N11" if message text includes group member prefix
+      const embedded = parseEmbeddedGroupSender(rawMsg.text || '');
+      const effectiveSender = embedded
+        ? embedded.sender
+        : cleanInvisibleAndCount(rawMsg.sender || 'Kontak');
+      const effectiveText = embedded ? embedded.body : rawMsg.text;
+
+      if (isOwnAccountSender(effectiveSender)) continue;
+
+      const rawConvTitle = normalizeThreadTitle(
+        rawMsg.conversationTitle || rawMsg.sender || 'Kontak'
       );
-      const threadKey = `${m.isGroup ? 'group' : 'dm'}::${normalizedTitle}`;
-      if (!map.has(threadKey)) {
-        map.set(threadKey, []);
+      const effectiveIsGroup = Boolean(rawMsg.isGroup || embedded);
+      const threadKey = normalizeConversationKey(rawConvTitle) || 'kontak';
+
+      const normalizedMsg: SavedMessageEntity = {
+        ...rawMsg,
+        sender: effectiveSender,
+        conversationTitle: rawConvTitle || 'Kontak',
+        text: effectiveText,
+        isGroup: effectiveIsGroup,
+      };
+
+      const dedupMsgKey = `${normalizedMsg.id}_${normalizedMsg.timestamp}_${normalizedMsg.notificationKey}`;
+      let seenSet = seenMsgKeysByThread.get(threadKey);
+      if (!seenSet) {
+        seenSet = new Set<string>();
+        seenMsgKeysByThread.set(threadKey, seenSet);
       }
-      map.get(threadKey)!.push(m);
+      if (seenSet.has(dedupMsgKey)) continue;
+      seenSet.add(dedupMsgKey);
+
+      const mediaType = detectMessageMediaType(normalizedMsg);
+      const displayPreview =
+        mediaType === 'STICKER' && isMediaCaptionPlaceholder(normalizedMsg.text)
+          ? '🏷️ Mengirim stiker'
+          : mediaType === 'PHOTO' && isMediaCaptionPlaceholder(normalizedMsg.text)
+            ? '📷 Mengirim foto'
+            : mediaType === 'VIDEO' && isMediaCaptionPlaceholder(normalizedMsg.text)
+              ? '🎥 Mengirim video'
+              : normalizedMsg.text;
+
+      const existing = threadMap.get(threadKey);
+      if (!existing) {
+        threadMap.set(threadKey, {
+          threadKey,
+          conversationTitle: rawConvTitle || 'Kontak',
+          isGroup: effectiveIsGroup,
+          lastMessage: displayPreview,
+          lastSender: normalizedMsg.sender,
+          count: 1,
+          timestamp: normalizedMsg.timestamp,
+          isDeleted: Boolean(normalizedMsg.isDeleted),
+          isMedia: mediaType !== null,
+          lastMediaType: mediaType,
+          avatarUrl:
+            normalizedMsg.avatarUrl && normalizedMsg.avatarUrl.trim().length > 0
+              ? normalizedMsg.avatarUrl
+              : undefined,
+          messages: [normalizedMsg],
+        });
+      } else {
+        existing.messages.push(normalizedMsg);
+        existing.count = existing.messages.length;
+        if (effectiveIsGroup) {
+          existing.isGroup = true;
+        }
+        if (normalizedMsg.isDeleted) {
+          existing.isDeleted = true;
+        }
+        if (normalizedMsg.timestamp >= existing.timestamp) {
+          existing.timestamp = normalizedMsg.timestamp;
+          existing.lastMessage = displayPreview;
+          existing.lastSender = normalizedMsg.sender;
+          existing.isMedia = mediaType !== null;
+          existing.lastMediaType = mediaType;
+          if (rawConvTitle) {
+            existing.conversationTitle = rawConvTitle;
+          }
+          if (normalizedMsg.avatarUrl && normalizedMsg.avatarUrl.trim().length > 0) {
+            existing.avatarUrl = normalizedMsg.avatarUrl;
+          }
+        } else if (
+          !existing.avatarUrl &&
+          normalizedMsg.avatarUrl &&
+          normalizedMsg.avatarUrl.trim().length > 0
+        ) {
+          existing.avatarUrl = normalizedMsg.avatarUrl;
+        }
+      }
     }
 
-    const list: ConversationThread[] = [];
-    for (const [threadKey, items] of map.entries()) {
-      const sortedNewest = [...items].sort((a, b) => b.timestamp - a.timestamp);
-      const sortedOldest = [...items].sort((a, b) => a.timestamp - b.timestamp);
-      const latest = sortedNewest[0];
-      const normalizedTitle = normalizeThreadTitle(
-        latest.conversationTitle || latest.sender || 'Kontak'
-      );
-      const avatarUrl = sortedNewest.find(
-        (item) => item.avatarUrl && item.avatarUrl.trim().length > 0
-      )?.avatarUrl;
-      const isMedia = /foto|video|media|image|gambar|stiker|sticker/i.test(latest.text);
-      const hasDeleted = sortedNewest.some((i) => i.isDeleted);
-
-      list.push({
-        threadKey,
-        conversationTitle: normalizedTitle,
-        isGroup: Boolean(latest.isGroup),
-        lastMessage: latest.text,
-        lastSender: latest.sender,
-        count: sortedNewest.length,
-        timestamp: latest.timestamp,
-        isDeleted: hasDeleted || latest.isDeleted,
-        isMedia,
-        avatarUrl,
-        messages: sortedOldest,
-      });
+    const list = Array.from(threadMap.values());
+    for (const thread of list) {
+      thread.messages.sort((a, b) => a.timestamp - b.timestamp);
     }
 
+    // 5. SORTING: urutkan daftar dari yang paling baru secara otomatis
     return list.sort((a, b) => b.timestamp - a.timestamp);
   }, [messages]);
 
@@ -296,6 +568,61 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
     if (!selectedThreadKey) return null;
     return threads.find((t) => t.threadKey === selectedThreadKey) || null;
   }, [threads, selectedThreadKey]);
+
+  const resolvedThreadMedia = useMemo(() => {
+    if (!selectedThread) {
+      return new Map<
+        number,
+        { media?: LocalMediaItem; type: 'PHOTO' | 'VIDEO' | 'STICKER' | null }
+      >();
+    }
+    return resolveMediaMapForThread(selectedThread.messages, mediaItems);
+  }, [selectedThread, mediaItems]);
+
+  const hasUnresolvedMedia = useMemo(() => {
+    for (const entry of resolvedThreadMedia.values()) {
+      if (entry.type && !entry.media) return true;
+    }
+    return false;
+  }, [resolvedThreadMedia]);
+
+  // Persist newly matched message-to-media links (and auto-correct sticker mediaType) in local DB
+  useEffect(() => {
+    if (!selectedThread || !onAttachMessageMedia) return;
+    for (const msg of selectedThread.messages) {
+      const resolved = resolvedThreadMedia.get(msg.id);
+      if (!resolved?.media || !resolved.type) continue;
+      const needsUpdate = !msg.mediaUrl || msg.mediaType !== resolved.type;
+      const cacheKey = `${msg.id}_${resolved.type}`;
+      if (!needsUpdate || persistedLinksRef.current.has(msg.id) && msg.mediaType === resolved.type) {
+        continue;
+      }
+      if (persistedLinksRef.current.has(msg.id) && !needsUpdate) continue;
+      void cacheKey;
+      persistedLinksRef.current.add(msg.id);
+      onAttachMessageMedia(
+        msg.id,
+        resolved.media.filePath || resolved.media.dataUrl,
+        resolved.media.dataUrl,
+        resolved.type
+      );
+    }
+  }, [selectedThread, resolvedThreadMedia, onAttachMessageMedia]);
+
+  // Refresh media immediately when opening a conversation thread
+  useEffect(() => {
+    if (!selectedThreadKey) return;
+    onRefresh();
+  }, [selectedThreadKey, onRefresh]);
+
+  // Auto-refresh every 2.5 seconds while viewing a chat with unresolved media
+  useEffect(() => {
+    if (!selectedThread || !hasUnresolvedMedia) return;
+    const intervalId = window.setInterval(() => {
+      onRefresh();
+    }, 2500);
+    return () => window.clearInterval(intervalId);
+  }, [selectedThread, hasUnresolvedMedia, onRefresh]);
 
   useEffect(() => {
     if (selectedThread) {
@@ -330,6 +657,14 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
       })
       .join('\n');
     return header + body;
+  };
+
+  const handleOpenWhatsApp = () => {
+    try {
+      window.location.href = 'whatsapp://';
+    } catch {
+      // Ignore fallback when not on mobile browser
+    }
   };
 
   const handleShareThread = async (thread: ConversationThread) => {
@@ -381,24 +716,77 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
     }
   };
 
+  const handleOpenVideoPlayer = async (media: LocalMediaItem) => {
+    const targetPath = media.filePath || media.dataUrl;
+    if (!targetPath) {
+      onShowToast('File belum ditemukan, buka WhatsApp dulu agar file ter-download');
+      return;
+    }
+    if (isNativeAndroid()) {
+      const opened = await openNativeVideoPlayer(targetPath, media.name);
+      if (opened) return;
+    }
+    setFullscreenMedia(media);
+  };
+
+  const handleSaveThreadMedia = async (
+    e: React.MouseEvent | null,
+    media: LocalMediaItem,
+    mediaType: 'PHOTO' | 'VIDEO' | 'STICKER'
+  ) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    if (savingMediaIds[media.id]) return;
+    setSavingMediaIds((prev) => ({ ...prev, [media.id]: true }));
+    try {
+      const folder =
+        mediaType === 'STICKER'
+          ? 'SAVERLY/Stickers'
+          : mediaType === 'VIDEO'
+            ? 'SAVERLY/Video'
+            : 'SAVERLY/Foto';
+      const res = await saveMediaItemResult(media, folder);
+      if (res.ok) {
+        setSavedMediaIds((prev) => ({ ...prev, [media.id]: true }));
+        onShowToast('Berhasil disimpan');
+      } else {
+        onShowToast(res.message);
+      }
+    } finally {
+      setSavingMediaIds((prev) => ({ ...prev, [media.id]: false }));
+    }
+  };
+
   const handleSaveAllThreadMedia = async (thread: ConversationThread) => {
     let savedCount = 0;
+    const seenMediaIds = new Set<string>();
     for (const m of thread.messages) {
-      const match = matchMediaItemForMessage(m, mediaItems);
-      if (match.media) {
+      const match = resolvedThreadMedia.get(m.id);
+      if (match?.media && !seenMediaIds.has(match.media.id)) {
+        seenMediaIds.add(match.media.id);
         try {
-          await downloadMediaItem(match.media);
-          setSavedMediaIds((prev) => ({ ...prev, [match.media!.id]: true }));
-          savedCount++;
+          const folder =
+            match.type === 'STICKER'
+              ? 'SAVERLY/Stickers'
+              : match.type === 'VIDEO'
+                ? 'SAVERLY/Video'
+                : 'SAVERLY/Foto';
+          const res = await saveMediaItemResult(match.media, folder);
+          if (res.ok) {
+            setSavedMediaIds((prev) => ({ ...prev, [match.media!.id]: true }));
+            savedCount++;
+          }
         } catch {
           // ignore individual error
         }
       }
     }
     if (savedCount > 0) {
-      onShowToast(`Berhasil menyimpan ${savedCount} media dari ${thread.conversationTitle}`);
+      onShowToast(`Berhasil menyimpan ${savedCount} file`);
     } else {
-      onShowToast('Tidak ada file media yang ditemukan untuk disimpan.');
+      onShowToast('File belum ditemukan, buka WhatsApp dulu agar file ter-download');
     }
   };
 
@@ -489,155 +877,283 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
           </div>
         </div>
 
+        {/* Permission Notice Banner if media permission denied while thread has media */}
+        {!mediaPermGranted && hasUnresolvedMedia && (
+          <div className="rounded-[14px] bg-[#121212] border border-[#FF6B00]/40 p-3 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <ShieldAlert className="w-4 h-4 text-[#FF6B00] shrink-0" />
+              <p className="text-xs text-[#CCCCCC] leading-snug">
+                Izinkan akses foto &amp; media perangkat untuk menampilkan foto WhatsApp secara otomatis.
+              </p>
+            </div>
+            {onRequestMediaPermission && (
+              <button
+                type="button"
+                onClick={onRequestMediaPermission}
+                className="h-8 px-3 rounded-lg bg-white text-black text-[11px] font-bold hover:bg-neutral-200 cursor-pointer shrink-0 whitespace-nowrap"
+              >
+                Beri Izin
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Message Bubbles (oldest -> newest) */}
-        <div className="flex-1 rounded-[16px] bg-[#050505] border border-[#1E1E1E] p-3 space-y-3">
+        <div className="flex-1 rounded-[16px] bg-[#050505] border border-[#1E1E1E] p-3 space-y-2.5">
           {selectedThread.messages.map((msg) => {
-            const isAutoSelf = msg.sender === 'Anda (Auto Response)';
             const timeStr = formatIndonesianTimestamp(msg.timestamp);
-            const { media, type: mediaType } = matchMediaItemForMessage(msg, mediaItems);
+            const resolved = resolvedThreadMedia.get(msg.id);
+            const media = resolved?.media;
+            const mediaType = resolved?.type || null;
             const isSaved = media ? Boolean(savedMediaIds[media.id]) : false;
+            const showCaption =
+              Boolean(msg.text) && !isMediaCaptionPlaceholder(msg.text);
 
             return (
               <div
                 key={`${msg.id}_${msg.timestamp}_${msg.notificationKey}`}
-                className={`flex ${isAutoSelf ? 'justify-end' : 'justify-start'}`}
+                className="flex justify-start"
               >
                 <div
-                  className={`max-w-[85%] md:max-w-[72%] p-3 rounded-2xl border ${
+                  className={`max-w-[85%] md:max-w-[72%] ${
                     mediaType === 'STICKER'
-                      ? 'bg-transparent border-none p-1 shadow-none'
-                      : isAutoSelf
-                        ? 'bg-[#1A1A1A] border-[#333333] rounded-tr-sm'
-                        : 'bg-[#0D0D0D] border-[#222222] rounded-tl-sm'
+                      ? 'bg-transparent border-none px-1 py-1 shadow-none'
+                      : 'px-3.5 py-2.5 rounded-2xl border bg-[#0D0D0D] border-[#222222] rounded-tl-sm'
                   }`}
                 >
-                  {selectedThread.isGroup && !isAutoSelf && mediaType !== 'STICKER' && (
-                    <p className="text-[11px] font-bold text-[#FF6B00] mb-1 break-words">
-                      {msg.sender}
-                    </p>
-                  )}
+                  {selectedThread.isGroup &&
+                    mediaType !== 'STICKER' && (
+                      <p className="text-[11px] font-bold text-[#FF6B00] mb-1 break-words">
+                        {msg.sender}
+                      </p>
+                    )}
 
                   {/* Media Rendering */}
                   {mediaType === 'PHOTO' && media ? (
                     <div className="space-y-1.5">
                       <div
                         onClick={() => setFullscreenMedia(media)}
-                        className="relative rounded-xl overflow-hidden bg-[#121212] border border-[#262626] max-h-[320px] cursor-pointer group"
+                        className="relative rounded-[12px] overflow-hidden bg-[#121212] border border-[#262626] cursor-pointer group"
                       >
                         <img
                           src={media.dataUrl}
                           alt={media.name}
-                          className="w-full h-auto max-h-[300px] object-cover rounded-xl"
+                          loading="lazy"
+                          className="w-full h-auto max-h-[320px] object-contain rounded-[12px] bg-black"
                         />
                         <div className="absolute top-2 right-2">
                           <button
                             type="button"
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              const msgRes = await downloadMediaItem(media);
-                              setSavedMediaIds((prev) => ({ ...prev, [media.id]: true }));
-                              onShowToast(msgRes);
-                            }}
-                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 shadow-md ${
-                              isSaved ? 'bg-emerald-600 text-white' : 'bg-black/70 backdrop-blur-sm text-white hover:bg-black/90'
+                            disabled={Boolean(savingMediaIds[media.id])}
+                            onClick={(e) => void handleSaveThreadMedia(e, media, 'PHOTO')}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 shadow-md cursor-pointer ${
+                              isSaved
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-black/70 backdrop-blur-sm text-white hover:bg-black/90'
                             }`}
                           >
                             <Download className="w-3 h-3" />
-                            <span>{isSaved ? 'Tersimpan' : 'Simpan'}</span>
+                            <span>
+                              {savingMediaIds[media.id]
+                                ? 'Menyimpan...'
+                                : isSaved
+                                  ? 'Tersimpan ✓'
+                                  : 'Simpan'}
+                            </span>
                           </button>
                         </div>
                       </div>
-                      {msg.text && (
+                      {showCaption ? (
                         <p className="text-[13px] text-white leading-relaxed whitespace-pre-wrap break-words">
                           {renderHighlightedMessage(msg.text, highlightedWords)}
+                        </p>
+                      ) : (
+                        <p className="text-[12px] text-[#CCCCCC]">
+                          📷 Mengirim foto
                         </p>
                       )}
                     </div>
                   ) : mediaType === 'VIDEO' && media ? (
                     <div className="space-y-1.5">
                       <div
-                        onClick={() => setFullscreenMedia(media)}
-                        className="relative rounded-xl overflow-hidden bg-[#121212] border border-[#262626] aspect-video cursor-pointer group"
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => void handleOpenVideoPlayer(media)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            void handleOpenVideoPlayer(media);
+                          }
+                        }}
+                        className="relative rounded-[12px] overflow-hidden bg-[#141414] border border-[#262626] aspect-video min-w-[220px] cursor-pointer group"
                       >
-                        <video
-                          src={media.dataUrl}
-                          muted
-                          playsInline
-                          className="w-full h-full object-cover"
+                        <VideoThumbnail
+                          item={media}
+                          className="w-full h-full object-cover pointer-events-none"
+                          onDurationDetected={(dur) => {
+                            if (
+                              Number.isFinite(dur) &&
+                              dur > 0 &&
+                              media.durationSec == null &&
+                              durationsById[media.id] == null
+                            ) {
+                              setDurationsById((prev) => ({
+                                ...prev,
+                                [media.id]: dur,
+                              }));
+                            }
+                          }}
                         />
-                        <div className="absolute inset-0 bg-black/30 flex items-center justify-center">
-                          <div className="w-10 h-10 rounded-full bg-black/75 border border-white/30 flex items-center justify-center text-white">
+                        <div className="absolute inset-0 bg-black/25 flex items-center justify-center pointer-events-none">
+                          <div className="w-10 h-10 rounded-full bg-black/75 border border-white/30 flex items-center justify-center text-white shadow-lg">
                             <Play className="w-4 h-4 fill-white ml-0.5" />
                           </div>
                         </div>
-                        <div className="absolute top-2 right-2">
+                        {formatDurationLabel(
+                          media.durationSec ?? durationsById[media.id]
+                        ) && (
+                          <span className="absolute bottom-2 right-2 px-1.5 py-0.5 rounded bg-black/80 text-[10px] font-mono font-semibold text-white tabular-nums pointer-events-none">
+                            {formatDurationLabel(
+                              media.durationSec ?? durationsById[media.id]
+                            )}
+                          </span>
+                        )}
+                        <div className="absolute top-2 right-2 z-20">
                           <button
                             type="button"
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              const msgRes = await downloadMediaItem(media);
-                              setSavedMediaIds((prev) => ({ ...prev, [media.id]: true }));
-                              onShowToast(msgRes);
-                            }}
-                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 shadow-md ${
-                              isSaved ? 'bg-emerald-600 text-white' : 'bg-black/70 backdrop-blur-sm text-white hover:bg-black/90'
+                            disabled={Boolean(savingMediaIds[media.id])}
+                            onClick={(e) => void handleSaveThreadMedia(e, media, 'VIDEO')}
+                            className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 shadow-md cursor-pointer transition-colors ${
+                              isSaved
+                                ? 'bg-emerald-600 text-white'
+                                : 'bg-black/75 backdrop-blur-sm text-white hover:bg-black/95'
                             }`}
                           >
                             <Download className="w-3 h-3" />
-                            <span>{isSaved ? 'Tersimpan' : 'Simpan'}</span>
+                            <span>
+                              {savingMediaIds[media.id]
+                                ? 'Menyimpan...'
+                                : isSaved
+                                  ? 'Tersimpan ✓'
+                                  : 'Simpan'}
+                            </span>
                           </button>
                         </div>
                       </div>
-                      {msg.text && (
+                      {showCaption ? (
                         <p className="text-[13px] text-white leading-relaxed whitespace-pre-wrap break-words">
                           {renderHighlightedMessage(msg.text, highlightedWords)}
+                        </p>
+                      ) : (
+                        <p className="text-[12px] text-[#CCCCCC]">
+                          🎥 Mengirim video
                         </p>
                       )}
                     </div>
                   ) : mediaType === 'STICKER' && media ? (
-                    <div className="relative group p-1">
+                    <div className="relative group p-0.5 bg-transparent">
+                      {selectedThread.isGroup && (
+                        <p className="text-[11px] font-bold text-[#FF6B00] mb-1 break-words">
+                          {msg.sender}
+                        </p>
+                      )}
                       <div
                         onClick={() => setFullscreenMedia(media)}
-                        className="w-36 h-36 md:w-44 md:h-44 cursor-pointer flex items-center justify-center"
+                        className="w-[152px] h-[152px] sm:w-[172px] sm:h-[172px] max-w-[180px] max-h-[180px] cursor-pointer flex items-center justify-center bg-transparent"
                       >
                         <img
                           src={media.dataUrl}
                           alt={media.name}
-                          className="w-full h-full object-contain drop-shadow-md"
+                          loading="lazy"
+                          className="w-full h-full max-w-[180px] max-h-[180px] object-contain drop-shadow-md bg-transparent"
                         />
                       </div>
-                      <div className="absolute bottom-0 right-0 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <div className="mt-1.5 flex items-center justify-between gap-2">
+                        <p className="text-[12px] text-[#CCCCCC]">
+                          🏷️ Mengirim stiker
+                        </p>
                         <button
                           type="button"
-                          onClick={async () => {
-                            const msgRes = await downloadMediaItem(media);
-                            setSavedMediaIds((prev) => ({ ...prev, [media.id]: true }));
-                            onShowToast(msgRes);
-                          }}
-                          className="px-2 py-1 rounded-lg bg-black/80 text-white text-[10px] font-bold flex items-center gap-1 shadow"
+                          disabled={Boolean(savingMediaIds[media.id])}
+                          onClick={(e) => void handleSaveThreadMedia(e, media, 'STICKER')}
+                          className={`px-2.5 py-1 rounded-full text-[10px] font-bold flex items-center gap-1 cursor-pointer whitespace-nowrap ${
+                            isSaved
+                              ? 'bg-emerald-600 text-white'
+                              : 'bg-[#1A1A1A] border border-[#333333] text-white hover:bg-[#262626]'
+                          }`}
                         >
                           <Download className="w-3 h-3" />
-                          <span>Simpan</span>
+                          <span>
+                            {savingMediaIds[media.id]
+                              ? 'Menyimpan...'
+                              : isSaved
+                                ? 'Tersimpan ✓'
+                                : 'Simpan Stiker'}
+                          </span>
                         </button>
                       </div>
                     </div>
                   ) : mediaType ? (
-                    // Media expected but file not found -> Fallback placeholder
-                    <div className="rounded-xl bg-[#141414] border border-[#262626] p-3 flex items-center gap-3">
-                      <div className="w-9 h-9 rounded-lg bg-[#222222] flex items-center justify-center text-[#888888] shrink-0">
-                        {mediaType === 'VIDEO' ? <Video className="w-4 h-4" /> : <ImageIcon className="w-4 h-4" />}
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-xs font-semibold text-white">Ketuk untuk memuat media</p>
-                        <p className="text-[10px] text-[#888888]">File belum terpindai di folder</p>
-                      </div>
+                    // Media belum terunduh di WhatsApp -> Blurred placeholder + auto refresh
+                    <div className="space-y-1.5">
+                      {selectedThread.isGroup && mediaType === 'STICKER' && (
+                        <p className="text-[11px] font-bold text-[#FF6B00] mb-1 break-words">
+                          {msg.sender}
+                        </p>
+                      )}
                       <button
                         type="button"
-                        onClick={onRefresh}
-                        className="h-8 px-2.5 rounded-lg bg-white text-black font-bold text-[10px] hover:bg-neutral-200 cursor-pointer shrink-0"
+                        onClick={() => {
+                          onShowToast('File belum ditemukan, buka WhatsApp dulu agar file ter-download');
+                          handleOpenWhatsApp();
+                        }}
+                        className={`relative rounded-[12px] overflow-hidden border border-[#262626] flex flex-col items-center justify-center gap-2 p-3 text-center cursor-pointer group ${
+                          mediaType === 'STICKER'
+                            ? 'w-[160px] h-[160px] max-w-[180px] max-h-[180px] bg-transparent'
+                            : 'w-52 sm:w-60 h-36 bg-[#141414]'
+                        }`}
                       >
-                        Refresh
+                        <div
+                          className={`absolute inset-0 backdrop-blur-md ${
+                            mediaType === 'STICKER'
+                              ? 'bg-white/5'
+                              : 'bg-gradient-to-br from-[#262626]/60 via-[#121212]/90 to-[#0A0A0A]'
+                          }`}
+                        />
+                        <div className="relative z-10 w-10 h-10 rounded-full bg-white/10 border border-white/15 flex items-center justify-center text-white/85">
+                          {mediaType === 'VIDEO' ? (
+                            <Loader2 className="w-5 h-5 animate-spin" />
+                          ) : mediaType === 'STICKER' ? (
+                            <Sticker className="w-5 h-5" />
+                          ) : (
+                            <ImageIcon className="w-5 h-5" />
+                          )}
+                        </div>
+                        <span className="relative z-10 text-[11px] font-medium text-[#BBBBBB] leading-snug">
+                          {mediaType === 'VIDEO'
+                            ? 'Video belum diunduh - Buka WhatsApp untuk mengunduh'
+                            : mediaType === 'STICKER'
+                              ? 'Stiker - Buka WhatsApp untuk mengunduh'
+                              : 'Foto - Buka WhatsApp untuk mengunduh'}
+                        </span>
                       </button>
+                      {mediaType === 'STICKER' ? (
+                        <p className="text-[12px] text-[#CCCCCC]">
+                          🏷️ Mengirim stiker
+                        </p>
+                      ) : showCaption ? (
+                        <p className="text-[13px] text-white leading-relaxed whitespace-pre-wrap break-words">
+                          {renderHighlightedMessage(msg.text, highlightedWords)}
+                        </p>
+                      ) : mediaType === 'PHOTO' ? (
+                        <p className="text-[12px] text-[#CCCCCC]">
+                          📷 Mengirim foto
+                        </p>
+                      ) : mediaType === 'VIDEO' ? (
+                        <p className="text-[12px] text-[#CCCCCC]">
+                          🎥 Mengirim video
+                        </p>
+                      ) : null}
                     </div>
                   ) : (
                     <p className="text-[13px] text-white leading-relaxed whitespace-pre-wrap break-words">
@@ -746,7 +1262,11 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
         <div className="space-y-3">
           {filtered.map((item) => {
             const timeStr = formatIndonesianTimestamp(item.timestamp);
-            const previewText = item.isGroup
+            const showSenderPrefix =
+              item.isGroup &&
+              item.lastSender.trim().length > 0 &&
+              normalizeConversationKey(item.lastSender) !== item.threadKey;
+            const previewText = showSenderPrefix
               ? `${item.lastSender}: ${item.lastMessage}`
               : item.lastMessage;
 
@@ -783,7 +1303,13 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
 
                   <div className="flex items-center gap-1.5">
                     {item.isMedia && (
-                      <Camera className="w-3.5 h-3.5 text-[#888888] shrink-0" />
+                      item.lastMediaType === 'STICKER' ? (
+                        <Sticker className="w-3.5 h-3.5 text-[#888888] shrink-0" />
+                      ) : item.lastMediaType === 'VIDEO' ? (
+                        <Video className="w-3.5 h-3.5 text-[#888888] shrink-0" />
+                      ) : (
+                        <Camera className="w-3.5 h-3.5 text-[#888888] shrink-0" />
+                      )
                     )}
                     <p className="text-[13px] text-white/80 truncate">
                       {renderHighlightedMessage(previewText, highlightedWords)}
@@ -810,14 +1336,23 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
       )}
 
       {fullscreenMedia && !fullscreenMedia.isVideo && (
-        <div className="fixed inset-0 z-50 bg-black/95 flex flex-col justify-between p-4">
+        <div
+          className={`fixed inset-0 z-50 flex flex-col justify-between p-4 ${
+            isStickerMediaItem(fullscreenMedia)
+              ? 'bg-black/85 backdrop-blur-md'
+              : 'bg-black/95'
+          }`}
+        >
           <div className="flex items-center justify-between border-b border-[#222222] pb-3">
             <div className="min-w-0">
               <p className="text-sm font-bold text-white truncate">
                 {fullscreenMedia.name}
               </p>
               <p className="text-[11px] font-mono text-[#888888]">
-                {formatIndonesianTimestamp(fullscreenMedia.lastModifiedMs)} · {Math.round(fullscreenMedia.sizeBytes / 1024)} KB
+                {formatIndonesianTimestamp(fullscreenMedia.lastModifiedMs)}
+                {fullscreenMedia.sizeBytes > 0
+                  ? ` · ${Math.round(fullscreenMedia.sizeBytes / 1024)} KB`
+                  : ''}
               </p>
             </div>
             <button
@@ -831,25 +1366,40 @@ export const PesanScreen: React.FC<PesanScreenProps> = ({
           </div>
 
           <div className="flex-1 flex items-center justify-center overflow-hidden my-4">
-            <img
+            <ZoomableImage
               src={fullscreenMedia.dataUrl}
               alt={fullscreenMedia.name}
-              className="max-h-full max-w-full object-contain rounded-xl"
+              transparent={isStickerMediaItem(fullscreenMedia)}
             />
           </div>
 
           <div className="w-full max-w-lg mx-auto grid grid-cols-2 gap-3 pt-2">
             <button
               type="button"
-              onClick={async () => {
-                const msg = await downloadMediaItem(fullscreenMedia);
-                setSavedMediaIds((prev) => ({ ...prev, [fullscreenMedia.id]: true }));
-                onShowToast(msg);
-              }}
-              className="h-12 rounded-xl bg-white text-black font-bold text-xs flex items-center justify-center gap-2 hover:bg-neutral-200 cursor-pointer shadow-lg whitespace-nowrap"
+              disabled={Boolean(savingMediaIds[fullscreenMedia.id])}
+              onClick={(e) =>
+                void handleSaveThreadMedia(
+                  e,
+                  fullscreenMedia,
+                  isStickerMediaItem(fullscreenMedia) ? 'STICKER' : 'PHOTO'
+                )
+              }
+              className={`h-12 rounded-xl font-bold text-xs flex items-center justify-center gap-2 cursor-pointer shadow-lg whitespace-nowrap transition-colors ${
+                savedMediaIds[fullscreenMedia.id]
+                  ? 'bg-emerald-600 text-white'
+                  : 'bg-white text-black hover:bg-neutral-200'
+              }`}
             >
               <Download className="w-4 h-4" />
-              <span>SIMPAN</span>
+              <span>
+                {savingMediaIds[fullscreenMedia.id]
+                  ? 'MENYIMPAN...'
+                  : savedMediaIds[fullscreenMedia.id]
+                    ? 'TERSIMPAN ✓'
+                    : isStickerMediaItem(fullscreenMedia)
+                      ? 'SIMPAN STIKER'
+                      : 'SIMPAN'}
+              </span>
             </button>
 
             <button
